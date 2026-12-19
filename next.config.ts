@@ -8,13 +8,12 @@ const isProd = process.env.NODE_ENV === 'production';
 // while locking down plugins, base URLs, framing, and form targets.
 const csp = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://apis.google.com" + (isProd ? '' : " 'unsafe-eval'"),
+  "script-src 'self' 'unsafe-inline'" + (isProd ? '' : " 'unsafe-eval'"),
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https://lh3.googleusercontent.com",
+  "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://accounts.google.com" +
+  "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com" +
     (isProd ? '' : ' http://localhost:9099 http://127.0.0.1:9099'),
-  "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'self'",
