@@ -5,7 +5,7 @@
 Posted at **18:30 IST** as a **single message** in the team channel in the exact required format (edit items/hours to match your actual day before sending; if blocked for >4 hours, also tag your **backup**, not the founder):
 
 ```text
-Done: Built LeadDesk enquiry form, Cloud Firestore dedupe & rate limiting; Added Firebase Auth + Forgot Password admin dashboard with status history, CSV export & webhooks; Wrote 14 automated tests plus Bug Hunt & Operations docs | Blocked: none | Next: Deploy to Vercel, enable Firestore + Auth rules, and run live smoke checks | Hours: 8.5
+Done: Built LeadDesk enquiry form, Cloud Firestore dedupe & rate limiting; Added Firebase Auth + Forgot Password admin dashboard with status history, CSV export & webhooks; Wrote 15 automated tests plus Bug Hunt & Operations docs | Blocked: none | Next: Deploy to Vercel, enable Firestore + Auth rules, and run live smoke checks | Hours: 8.5
 ```
 
 > **Note on escalation rule:** `Blocked` is `none`, so no backup tag is required. If deployment or Atlas access ever stayed blocked for more than 4 hours, append `@<backup-handle>` (never the founder).

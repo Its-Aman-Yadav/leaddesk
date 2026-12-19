@@ -35,7 +35,7 @@ Open `http://localhost:3000` (enquiry form), `http://localhost:3000/admin` (dash
 ### Run checks & automated tests
 ```bash
 npm run typecheck   # TypeScript strict check
-npm test            # 14 Vitest tests (validation, dedupe, rate limit, auth, CSV, webhooks, cron)
+npm test            # 15 Vitest tests (validation, dedupe, rate limit, auth, CSV, webhooks, cron, security)
 npm run build       # Production Next.js build
 ```
 
