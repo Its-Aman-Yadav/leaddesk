@@ -23,6 +23,7 @@ const csp = [
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   outputFileTracingRoot: path.resolve(process.cwd()),
+  serverExternalPackages: ['firebase-admin'],
   async headers() {
     const baseHeaders = [
       { key: 'Content-Security-Policy', value: csp },
