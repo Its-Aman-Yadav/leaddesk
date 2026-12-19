@@ -1,6 +1,6 @@
 import { ObjectId } from 'mongodb';
 import { NextResponse } from 'next/server';
-import { hasValidAdminSession } from '@/lib/auth';
+import { getAdminSession } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { readJsonBody } from '@/lib/http';
 import { mapLeadToDto } from '@/lib/leads';
@@ -14,7 +14,8 @@ export async function PATCH(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  if (!hasValidAdminSession(req)) {
+  const session = await getAdminSession(req);
+  if (!session) {
     return NextResponse.json({ ok: false, error: 'Unauthorized.' }, { status: 401 });
   }
 

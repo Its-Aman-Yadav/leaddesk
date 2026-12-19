@@ -9,9 +9,8 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 
 async function main() {
   const port = process.env.PORT ?? '3000';
-  const adminPassword = process.env.ADMIN_PASSWORD ?? 'LeadDesk-Demo-2026!';
-  const sessionSecret = process.env.SESSION_SECRET ?? crypto.randomBytes(32).toString('base64url');
   const cronSecret = process.env.CRON_SECRET ?? 'demo-cron-secret-change-me';
+  const rateLimitSalt = process.env.RATE_LIMIT_SALT ?? crypto.randomBytes(32).toString('base64url');
 
   console.log('[dev:demo] Starting local in-memory MongoDB...');
   const mongod = await MongoMemoryServer.create();
@@ -132,7 +131,7 @@ async function main() {
 
   console.log(`[dev:demo] Seeded sample leads.`);
   console.log(`[dev:demo] URL: http://localhost:${port}`);
-  console.log(`[dev:demo] Demo admin password: ${adminPassword}`);
+  console.log(`[dev:demo] Admin sign-in uses Firebase Auth (add Firebase env vars to .env.local to test login/reset).`);
   console.log(`[dev:demo] Demo cron secret header x-cron-secret: ${cronSecret}`);
 
   const child = spawn('npx', ['next', 'dev', '-p', port], {
@@ -141,8 +140,7 @@ async function main() {
       ...process.env,
       MONGODB_URI: uri,
       MONGODB_DB_NAME: 'leaddesk',
-      ADMIN_PASSWORD: adminPassword,
-      SESSION_SECRET: sessionSecret,
+      RATE_LIMIT_SALT: rateLimitSalt,
       CRON_SECRET: cronSecret,
     },
   });

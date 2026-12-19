@@ -1,10 +1,28 @@
 import crypto from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mockVerifyIdToken = vi.fn();
+const mockCreateSessionCookie = vi.fn();
+const mockVerifySessionCookie = vi.fn();
+
+vi.mock('@/lib/firebase-admin', () => ({
+  isFirebaseAdminConfigured: () => true,
+  getAllowedAdminEmails: () => ['admin@cybersync-test.in'],
+  isAdminEmailAllowed: (email: string | undefined | null) =>
+    Boolean(email && email.trim().toLowerCase() === 'admin@cybersync-test.in'),
+  isEmailVerificationRequired: () => false,
+  getFirebaseAdminAuth: () => ({
+    verifyIdToken: mockVerifyIdToken,
+    createSessionCookie: mockCreateSessionCookie,
+    verifySessionCookie: mockVerifySessionCookie,
+  }),
+}));
+
 import { GET as getLeads } from '@/app/api/admin/leads/route';
 import { PATCH as patchLead } from '@/app/api/admin/leads/[id]/route';
 import { GET as exportLeadsCsv } from '@/app/api/admin/leads/export/route';
-import { POST as login } from '@/app/api/auth/login/route';
+import { POST as createSession } from '@/app/api/auth/session/route';
 import { GET as dailyCron } from '@/app/api/cron/daily/route';
 import { POST as submitLead } from '@/app/api/leads/route';
 import { closeDb, getDb } from '@/lib/db';
@@ -12,9 +30,8 @@ import { sendQualifiedWebhook } from '@/lib/webhook';
 import type { LeadDTO } from '@/lib/types';
 
 let mongod: MongoMemoryServer;
-const TEST_ADMIN_PASSWORD = 'super-strong-test-password-123';
-const TEST_SESSION_SECRET = 'test-session-secret-at-least-32-chars-long';
 const TEST_CRON_SECRET = 'test-cron-secret-value-456';
+const VALID_SESSION_COOKIE_VALUE = 'fb-session-cookie-verified-token';
 
 function validPayload(overrides: Record<string, unknown> = {}) {
   return {
@@ -47,7 +64,17 @@ function makePostRequest(
 }
 
 async function getAdminCookie(): Promise<string> {
-  const res = await login(makePostRequest('/api/auth/login', { password: TEST_ADMIN_PASSWORD }, '198.51.100.1'));
+  mockVerifyIdToken.mockResolvedValueOnce({
+    uid: 'uid-admin-1',
+    email: 'admin@cybersync-test.in',
+    email_verified: true,
+    auth_time: Math.floor(Date.now() / 1000),
+  });
+  mockCreateSessionCookie.mockResolvedValueOnce(VALID_SESSION_COOKIE_VALUE);
+
+  const res = await createSession(
+    makePostRequest('/api/auth/session', { idToken: 'valid-firebase-id-token-payload' }, '198.51.100.1')
+  );
   expect(res.status).toBe(200);
   const setCookie = res.headers.get('set-cookie');
   expect(setCookie).toBeTruthy();
@@ -60,14 +87,27 @@ beforeAll(async () => {
   mongod = await MongoMemoryServer.create();
   process.env.MONGODB_URI = mongod.getUri('leaddesk_test');
   process.env.MONGODB_DB_NAME = 'leaddesk_test';
-  process.env.ADMIN_PASSWORD = TEST_ADMIN_PASSWORD;
-  process.env.SESSION_SECRET = TEST_SESSION_SECRET;
   process.env.CRON_SECRET = TEST_CRON_SECRET;
+  process.env.RATE_LIMIT_SALT = 'test-rate-limit-salt-32-chars-min';
   delete process.env.QUALIFIED_WEBHOOK_URL;
   delete process.env.WEBHOOK_SECRET;
 });
 
 beforeEach(async () => {
+  mockVerifyIdToken.mockReset();
+  mockCreateSessionCookie.mockReset();
+  mockVerifySessionCookie.mockReset();
+  mockVerifySessionCookie.mockImplementation(async (cookie: string) => {
+    if (cookie === VALID_SESSION_COOKIE_VALUE) {
+      return {
+        uid: 'uid-admin-1',
+        email: 'admin@cybersync-test.in',
+        email_verified: true,
+      };
+    }
+    throw new Error('Invalid session cookie');
+  });
+
   const db = await getDb();
   await Promise.all([
     db.collection('leads').deleteMany({}),
@@ -213,7 +253,6 @@ describe('POST /api/leads — validation, spam protection, and deduplication', (
       expect(res.status).toBe(201);
     }
 
-    // 6th submission from the same IP must be blocked.
     const blocked = await submitLead(
       makePostRequest(
         '/api/leads',
@@ -224,7 +263,6 @@ describe('POST /api/leads — validation, spam protection, and deduplication', (
     expect(blocked.status).toBe(429);
     expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThan(0);
 
-    // A different IP must still be allowed.
     const otherIp = await submitLead(
       makePostRequest(
         '/api/leads',
@@ -236,8 +274,8 @@ describe('POST /api/leads — validation, spam protection, and deduplication', (
   });
 });
 
-describe('Admin auth, filtering, status history, CSV export, and Part X3 ops', () => {
-  it('blocks unauthenticated admin requests and tampered session cookies', async () => {
+describe('Firebase session auth, filtering, status history, CSV export, and Part X3 ops', () => {
+  it('blocks unauthenticated requests, invalid cookies, and non-allowlisted Firebase emails', async () => {
     expect((await getLeads(new Request('http://localhost:3000/api/admin/leads'))).status).toBe(401);
     expect(
       (
@@ -252,10 +290,25 @@ describe('Admin auth, filtering, status history, CSV export, and Part X3 ops', (
       (await exportLeadsCsv(new Request('http://localhost:3000/api/admin/leads/export'))).status
     ).toBe(401);
 
-    const wrongLogin = await login(
-      makePostRequest('/api/auth/login', { password: 'wrong-password' }, '198.51.100.2')
+    // Valid Firebase token, but NOT in ADMIN_EMAILS -> 403 Forbidden.
+    mockVerifyIdToken.mockResolvedValueOnce({
+      uid: 'uid-stranger',
+      email: 'stranger@gmail.com',
+      email_verified: true,
+      auth_time: Math.floor(Date.now() / 1000),
+    });
+    const forbidden = await createSession(
+      makePostRequest('/api/auth/session', { idToken: 'valid-non-admin-id-token-payload' }, '198.51.100.2')
     );
-    expect(wrongLogin.status).toBe(401);
+    expect(forbidden.status).toBe(403);
+    expect(mockCreateSessionCookie).not.toHaveBeenCalled();
+
+    // Invalid Firebase token -> 401 Unauthorized.
+    mockVerifyIdToken.mockRejectedValueOnce(new Error('Token expired'));
+    const expired = await createSession(
+      makePostRequest('/api/auth/session', { idToken: 'expired-firebase-id-token-payload' }, '198.51.100.3')
+    );
+    expect(expired.status).toBe(401);
   });
 
   it('supports search, budget filter, CSV export neutralization, and timestamped status changes', async () => {
@@ -287,7 +340,6 @@ describe('Admin auth, filtering, status history, CSV export, and Part X3 ops', (
     );
     const { id: secondId } = await secondRes.json();
 
-    // Update status and verify timestamped history entry is recorded.
     const patchRes = await patchLead(
       new Request(`http://localhost:3000/api/admin/leads/${secondId}`, {
         method: 'PATCH',
@@ -303,7 +355,6 @@ describe('Admin auth, filtering, status history, CSV export, and Part X3 ops', (
     expect(patched.lead.statusHistory[1].note).toBe('Spoke on phone');
     expect(patched.lead.statusHistory[1].changedAt).toBeTruthy();
 
-    // Filter by budget.
     const filteredRes = await getLeads(
       new Request(
         `http://localhost:3000/api/admin/leads?budget=${encodeURIComponent('Above ₹5,00,000')}`,
@@ -314,7 +365,6 @@ describe('Admin auth, filtering, status history, CSV export, and Part X3 ops', (
     expect(filteredJson.leads).toHaveLength(1);
     expect(filteredJson.leads[0].email).toBe('alpha@corp.in');
 
-    // CSV export applies the same filter and neutralizes formula injection.
     const csvRes = await exportLeadsCsv(
       new Request(
         `http://localhost:3000/api/admin/leads/export?budget=${encodeURIComponent('Above ₹5,00,000')}`,
@@ -369,7 +419,6 @@ describe('Admin auth, filtering, status history, CSV export, and Part X3 ops', (
     expect(delivery.status).toBe('delivered');
     expect(delivery.attempts).toBe(3);
     expect(delivery.lastHttpStatus).toBe(200);
-    // Query token must be stripped from stored log label.
     expect(delivery.target).toBe('https://hooks.example.com/qualified');
     const expectedSig =
       'sha256=' + crypto.createHmac('sha256', secret).update(capturedBody, 'utf8').digest('hex');
@@ -381,7 +430,6 @@ describe('Admin auth, filtering, status history, CSV export, and Part X3 ops', (
     expect(unauthorized.status).toBe(401);
 
     const db = await getDb();
-    // Yesterday date explicitly queried: 2026-12-18 IST = [2026-12-17T18:30Z, 2026-12-18T18:30Z)
     await db.collection('leads').insertMany([
       {
         ...validPayload({ email: 'a@x.in', phone: '9000000001', budget: 'Under ₹50,000' }),
@@ -397,7 +445,7 @@ describe('Admin auth, filtering, status history, CSV export, and Part X3 ops', (
         status: 'qualified',
         statusHistory: [],
         submissionCount: 1,
-        createdAt: new Date('2026-12-18T18:29:00.000Z'), // still 2026-12-18 23:59 IST
+        createdAt: new Date('2026-12-18T18:29:00.000Z'),
         updatedAt: new Date('2026-12-18T18:29:00.000Z'),
         lastIpHash: 't2',
       },
@@ -406,7 +454,7 @@ describe('Admin auth, filtering, status history, CSV export, and Part X3 ops', (
         status: 'lost',
         statusHistory: [],
         submissionCount: 1,
-        createdAt: new Date('2026-12-18T18:31:00.000Z'), // already 2026-12-19 00:01 IST (excluded)
+        createdAt: new Date('2026-12-18T18:31:00.000Z'),
         updatedAt: new Date('2026-12-18T18:31:00.000Z'),
         lastIpHash: 't3',
       },
@@ -427,7 +475,6 @@ describe('Admin auth, filtering, status history, CSV export, and Part X3 ops', (
     expect(json.byBudget['Above ₹5,00,000']).toBe(1);
     expect(json.byBudget['Not sure yet']).toBe(0);
 
-    // Heartbeat must be recorded.
     expect(await db.collection('cron_runs').countDocuments()).toBe(1);
   });
 });

@@ -35,10 +35,7 @@ export function getClientIp(req: Request): string {
  * One-way HMAC hash of the caller IP so raw IP addresses are not stored in MongoDB.
  */
 export function hashClientIp(ip: string): string {
-  const salt =
-    process.env.RATE_LIMIT_SALT?.trim() ||
-    process.env.SESSION_SECRET?.trim() ||
-    'leaddesk-dev-salt';
+  const salt = process.env.RATE_LIMIT_SALT?.trim() || 'leaddesk-dev-salt';
   return crypto.createHmac('sha256', salt).update(ip, 'utf8').digest('hex').slice(0, 32);
 }
 

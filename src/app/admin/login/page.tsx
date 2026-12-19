@@ -1,14 +1,14 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { hasValidAdminSessionServer } from '@/lib/auth';
+import { getAdminSessionServer } from '@/lib/auth';
 import { BrandMark } from '@/components/BrandMark';
 import { LoginForm } from '@/components/LoginForm';
 
 export const dynamic = 'force-dynamic';
 
 export default async function AdminLoginPage() {
-  const isSignedIn = await hasValidAdminSessionServer();
-  if (isSignedIn) {
+  const session = await getAdminSessionServer();
+  if (session) {
     redirect('/admin');
   }
 
@@ -37,7 +37,7 @@ export default async function AdminLoginPage() {
                 Sign in to LeadDesk
               </h1>
               <p className="text-[0.875rem]" style={{ color: 'var(--ink-muted)' }}>
-                Manage enquiries, status history, exports, and alerts.
+                Sign in with your admin email and password.
               </p>
             </div>
 
@@ -45,7 +45,7 @@ export default async function AdminLoginPage() {
           </div>
 
           <p className="text-center text-[0.8125rem]" style={{ color: 'var(--ink-muted)' }}>
-            Protected by signed HttpOnly session cookies.
+            Powered by Firebase Authentication and HttpOnly session cookies.
           </p>
         </div>
       </main>

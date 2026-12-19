@@ -1,8 +1,18 @@
 import crypto from 'node:crypto';
 import { cookies } from 'next/headers';
-import { SESSION_TTL_MS } from './constants';
+import {
+  getFirebaseAdminAuth,
+  isAdminEmailAllowed,
+  isEmailVerificationRequired,
+  isFirebaseAdminConfigured,
+} from './firebase-admin';
 
 const COOKIE_BASE_NAME = 'leaddesk_session';
+
+export interface AdminSession {
+  uid: string;
+  email: string;
+}
 
 /**
  * Constant-time string comparison.
@@ -13,92 +23,6 @@ export function constantTimeEqual(a: string, b: string): boolean {
   const hashA = crypto.createHash('sha256').update(a, 'utf8').digest();
   const hashB = crypto.createHash('sha256').update(b, 'utf8').digest();
   return crypto.timingSafeEqual(hashA, hashB);
-}
-
-function getSessionSecret(): string {
-  const secret = process.env.SESSION_SECRET?.trim();
-  if (!secret || secret.length < 16) {
-    throw new Error('SESSION_SECRET must be set to a random string of at least 16 characters.');
-  }
-  return secret;
-}
-
-export function isAdminAuthConfigured(): boolean {
-  const password = process.env.ADMIN_PASSWORD;
-  const secret = process.env.SESSION_SECRET;
-  return Boolean(password && password.length > 0 && secret && secret.length >= 16);
-}
-
-export function verifyAdminPassword(candidate: string): boolean {
-  const expected = process.env.ADMIN_PASSWORD;
-  if (!expected) {
-    throw new Error('ADMIN_PASSWORD environment variable is not configured.');
-  }
-  return constantTimeEqual(candidate, expected);
-}
-
-interface SessionPayload {
-  sub: 'admin';
-  iat: number;
-  exp: number;
-  jti: string;
-}
-
-function computeSignature(encodedPayload: string, secret: string): string {
-  return crypto
-    .createHmac('sha256', secret)
-    .update(encodedPayload, 'utf8')
-    .digest('base64url');
-}
-
-/**
- * Creates an HMAC-SHA256 signed session cookie token.
- * Stores no password or sensitive data — only role, issued/expiry timestamps, and a random ID.
- */
-export function signSessionToken(now: number = Date.now()): string {
-  const secret = getSessionSecret();
-  const payload: SessionPayload = {
-    sub: 'admin',
-    iat: now,
-    exp: now + SESSION_TTL_MS,
-    jti: crypto.randomBytes(16).toString('base64url'),
-  };
-  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const signature = computeSignature(encodedPayload, secret);
-  return `${encodedPayload}.${signature}`;
-}
-
-export function verifySessionToken(
-  token: string | undefined | null,
-  now: number = Date.now()
-): boolean {
-  if (!token || typeof token !== 'string') return false;
-  const parts = token.split('.');
-  if (parts.length !== 2) return false;
-  const [encodedPayload, providedSig] = parts;
-  if (!encodedPayload || !providedSig) return false;
-
-  let secret: string;
-  try {
-    secret = getSessionSecret();
-  } catch {
-    return false;
-  }
-
-  const expectedSig = computeSignature(encodedPayload, secret);
-  if (!constantTimeEqual(providedSig, expectedSig)) return false;
-
-  try {
-    const parsed = JSON.parse(
-      Buffer.from(encodedPayload, 'base64url').toString('utf8')
-    ) as Partial<SessionPayload>;
-    if (parsed.sub !== 'admin') return false;
-    if (typeof parsed.exp !== 'number' || parsed.exp <= now) return false;
-    if (typeof parsed.iat !== 'number' || parsed.iat > now + 60_000) return false;
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function isRequestSecure(req: Request): boolean {
@@ -114,7 +38,7 @@ export function isRequestSecure(req: Request): boolean {
 
 /**
  * Uses the hardened __Host- prefix whenever cookies are sent over HTTPS
- * (which browsers enforce: Secure, Path=/, no Domain attribute).
+ * (enforced by browsers: Secure, Path=/, no Domain attribute).
  */
 export function getSessionCookieName(isSecure: boolean): string {
   return isSecure ? `__Host-${COOKIE_BASE_NAME}` : COOKIE_BASE_NAME;
@@ -139,7 +63,13 @@ function parseCookieHeader(header: string | null): Record<string, string> {
     if (idx === -1) continue;
     const key = pair.slice(0, idx).trim();
     const val = pair.slice(idx + 1).trim();
-    if (key) out[key] = decodeURIComponent(val);
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
   }
   return out;
 }
@@ -149,15 +79,39 @@ export function readSessionTokenFromRequest(req: Request): string | undefined {
   return parsed[`__Host-${COOKIE_BASE_NAME}`] ?? parsed[COOKIE_BASE_NAME];
 }
 
-export function hasValidAdminSession(req: Request): boolean {
-  return verifySessionToken(readSessionTokenFromRequest(req));
+/**
+ * Verifies a Firebase session cookie server-side (signature, expiry, revocation)
+ * and enforces the ADMIN_EMAILS allowlist.
+ */
+export async function verifySessionCookieValue(
+  sessionCookie: string | undefined | null
+): Promise<AdminSession | null> {
+  if (!sessionCookie || typeof sessionCookie !== 'string') return null;
+  if (!isFirebaseAdminConfigured()) return null;
+
+  try {
+    const decoded = await getFirebaseAdminAuth().verifySessionCookie(sessionCookie, true);
+    if (!decoded.email || !isAdminEmailAllowed(decoded.email)) {
+      return null;
+    }
+    if (isEmailVerificationRequired() && !decoded.email_verified) {
+      return null;
+    }
+    return { uid: decoded.uid, email: decoded.email.toLowerCase() };
+  } catch {
+    return null;
+  }
 }
 
-export async function hasValidAdminSessionServer(): Promise<boolean> {
+export async function getAdminSession(req: Request): Promise<AdminSession | null> {
+  return verifySessionCookieValue(readSessionTokenFromRequest(req));
+}
+
+export async function getAdminSessionServer(): Promise<AdminSession | null> {
   const jar = await cookies();
   const token =
     jar.get(`__Host-${COOKIE_BASE_NAME}`)?.value ?? jar.get(COOKIE_BASE_NAME)?.value;
-  return verifySessionToken(token);
+  return verifySessionCookieValue(token);
 }
 
 /**

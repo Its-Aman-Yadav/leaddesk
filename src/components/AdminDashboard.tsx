@@ -20,6 +20,8 @@ import {
 } from '@/lib/constants';
 import { formatIstTimestamp } from '@/lib/dates';
 import type { LeadDTO, WebhookDeliveryDTO } from '@/lib/types';
+import { signOut } from 'firebase/auth';
+import { getFirebaseClientAuth } from '@/lib/firebase-client';
 import { BrandMark } from './BrandMark';
 
 interface Counts {
@@ -47,7 +49,7 @@ interface ToastState {
   message: string;
 }
 
-export function AdminDashboard() {
+export function AdminDashboard({ adminEmail }: { adminEmail?: string }) {
   const router = useRouter();
   const detailDialogRef = useRef<HTMLDialogElement>(null);
   const opsDialogRef = useRef<HTMLDialogElement>(null);
@@ -244,6 +246,10 @@ export function AdminDashboard() {
   }
 
   async function handleLogout() {
+    const auth = getFirebaseClientAuth();
+    if (auth) {
+      await signOut(auth).catch(() => undefined);
+    }
     await fetch('/api/auth/logout', { method: 'POST' });
     router.push('/admin/login');
     router.refresh();
@@ -277,7 +283,16 @@ export function AdminDashboard() {
             </span>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-2">
+            {adminEmail && (
+              <span
+                className="hidden text-[0.75rem] sm:inline"
+                style={{ color: 'var(--ink-muted)' }}
+                title={`Signed in as ${adminEmail}`}
+              >
+                {adminEmail}
+              </span>
+            )}
             <Link href="/" className="ld-btn-ghost">
               Public Form
             </Link>

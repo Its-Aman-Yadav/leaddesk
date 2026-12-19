@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { hasValidAdminSession } from '@/lib/auth';
+import { getAdminSession } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { buildLeadFilter, getStatusCounts, mapLeadToDto } from '@/lib/leads';
 import type {
@@ -12,7 +12,8 @@ import { mapWebhookDeliveryDto } from '@/lib/webhook';
 export const runtime = 'nodejs';
 
 export async function GET(req: Request) {
-  if (!hasValidAdminSession(req)) {
+  const session = await getAdminSession(req);
+  if (!session) {
     return NextResponse.json({ ok: false, error: 'Unauthorized.' }, { status: 401 });
   }
 

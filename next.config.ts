@@ -12,7 +12,8 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'self'",
+  "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com" +
+    (isProd ? '' : ' http://localhost:9099 http://127.0.0.1:9099'),
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'self'",

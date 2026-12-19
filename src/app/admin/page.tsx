@@ -1,13 +1,13 @@
 import { redirect } from 'next/navigation';
-import { hasValidAdminSessionServer } from '@/lib/auth';
+import { getAdminSessionServer } from '@/lib/auth';
 import { AdminDashboard } from '@/components/AdminDashboard';
 
 export const dynamic = 'force-dynamic';
 
 export default async function AdminPage() {
-  const isSignedIn = await hasValidAdminSessionServer();
-  if (!isSignedIn) {
+  const session = await getAdminSessionServer();
+  if (!session) {
     redirect('/admin/login');
   }
-  return <AdminDashboard />;
+  return <AdminDashboard adminEmail={session.email} />;
 }

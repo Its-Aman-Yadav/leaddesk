@@ -96,12 +96,25 @@ export const statusUpdateSchema = z.object({
     .pipe(z.string().max(300, 'Note must be 300 characters or fewer.').optional()),
 });
 
-export const loginSchema = z.object({
-  password: z
-    .string({ required_error: 'Password is required.' })
-    .min(1, 'Please enter the admin password.')
-    .max(200, 'Password is too long.'),
+export const firebaseSessionSchema = z.object({
+  idToken: z
+    .string({ required_error: 'Authentication token is required.' })
+    .min(20, 'Invalid authentication token.')
+    .max(8192, 'Authentication token is too large.'),
 });
+
+export const emailSchema = z
+  .string({ required_error: 'Please enter your email address.' })
+  .transform((v) => cleanText(v).toLowerCase())
+  .pipe(
+    z
+      .string()
+      .min(1, 'Please enter your email address.')
+      .max(160, 'Email must be 160 characters or fewer.')
+      .refine((v) => EMAIL_STRICT_RE.test(v), {
+        message: 'Enter a valid email address (for example you@company.com).',
+      })
+  );
 
 export function isValidDateString(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
