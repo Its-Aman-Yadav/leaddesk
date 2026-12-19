@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+.pnp/
+
+# Next.js build output
+.next/
+out/
+build/
+next-env.d.ts
+
+# Local environment secrets (NEVER commit real credentials)
+.env
+.env.local
+.env.*.local
+
+# Logs & OS noise
+npm-debug.log*
+.DS_Store
+*.tsbuildinfo
+
+# Coverage / caches
+coverage/
+.vercel/
