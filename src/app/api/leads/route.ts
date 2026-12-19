@@ -130,27 +130,23 @@ export async function POST(req: Request) {
   const data = validated.data;
   const now = new Date();
   const nowTs = Timestamp.fromDate(now);
-  const cutoffTs = Timestamp.fromMillis(now.getTime() - DUPLICATE_WINDOW_MS);
+  const cutoffMs = now.getTime() - DUPLICATE_WINDOW_MS;
   const leads = db.collection('leads');
 
   try {
-    // Firestore has no native cross-field OR with range+orderBy, so query email and phone in parallel.
+    // Query on single-field equality indexes (automatic in Firestore — zero composite index wait)
+    // and check the 24-hour updatedAt window in Node.
     const [emailMatchSnap, phoneMatchSnap] = await Promise.all([
-      leads
-        .where('email', '==', data.email)
-        .where('updatedAt', '>=', cutoffTs)
-        .orderBy('updatedAt', 'desc')
-        .limit(1)
-        .get(),
-      leads
-        .where('phone', '==', data.phone)
-        .where('updatedAt', '>=', cutoffTs)
-        .orderBy('updatedAt', 'desc')
-        .limit(1)
-        .get(),
+      leads.where('email', '==', data.email).get(),
+      leads.where('phone', '==', data.phone).get(),
     ]);
 
-    const candidates = [emailMatchSnap.docs[0], phoneMatchSnap.docs[0]].filter(Boolean);
+    const seen = new Set<string>();
+    const candidates = [...emailMatchSnap.docs, ...phoneMatchSnap.docs].filter((doc) => {
+      if (seen.has(doc.id)) return false;
+      seen.add(doc.id);
+      return toDate(doc.data().updatedAt).getTime() >= cutoffMs;
+    });
     candidates.sort(
       (a, b) => toDate(b.data().updatedAt).getTime() - toDate(a.data().updatedAt).getTime()
     );

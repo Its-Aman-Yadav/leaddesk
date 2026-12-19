@@ -58,39 +58,48 @@ function matchesSearchQuery(lead: LeadDTO, rawQuery: string): boolean {
 }
 
 /**
- * Queries Firestore `leads` sorted newest first.
- * Budget and status filters execute in Firestore; case-insensitive substring search across
- * name/email/phone runs safely in Node because Firestore does not support native infix/OR search.
+ * Queries Firestore `leads` sorted newest first using Firestore's automatic single-field
+ * `createdAt` index (so filtering works immediately without waiting for composite index builds).
+ * Budget, status, and case-insensitive substring search filter safely in Node over the fetched batch.
+ * At high scale (Part 4), move search/filtering to Typesense/Algolia + composite indexes.
  */
 export async function queryLeads(
   db: Firestore,
   params: LeadFilterParams
 ): Promise<LeadDTO[]> {
   const limit = params.limit ?? 100;
-  let ref: Query = db.collection('leads');
-
   const budget = params.budget?.trim();
-  if (budget && (BUDGET_OPTIONS as readonly string[]).includes(budget)) {
-    ref = ref.where('budget', '==', budget);
-  }
+  const validBudget =
+    budget && (BUDGET_OPTIONS as readonly string[]).includes(budget) ? budget : '';
 
   const status = params.status?.trim();
-  if (status && (LEAD_STATUSES as readonly string[]).includes(status)) {
-    ref = ref.where('status', '==', status);
-  }
-
-  ref = ref.orderBy('createdAt', 'desc');
+  const validStatus =
+    status && (LEAD_STATUSES as readonly string[]).includes(status) ? status : '';
 
   const q = params.q?.trim() ?? '';
-  const fetchLimit = q ? Math.min(CSV_EXPORT_MAX_ROWS, Math.max(limit * 5, 1000)) : limit;
+  const hasInMemoryFilter = Boolean(validBudget || validStatus || q);
+  const fetchLimit = hasInMemoryFilter
+    ? Math.min(CSV_EXPORT_MAX_ROWS, Math.max(limit * 5, 1000))
+    : limit;
+
+  const ref: Query = db.collection('leads').orderBy('createdAt', 'desc');
   const snapshot = await ref.limit(fetchLimit).get();
 
-  const mapped = snapshot.docs.map((doc) =>
+  let results = snapshot.docs.map((doc) =>
     mapLeadDoc(doc.id, doc.data() as Partial<LeadDocument>)
   );
 
-  if (!q) return mapped;
-  return mapped.filter((lead) => matchesSearchQuery(lead, q)).slice(0, limit);
+  if (validBudget) {
+    results = results.filter((lead) => lead.budget === validBudget);
+  }
+  if (validStatus) {
+    results = results.filter((lead) => lead.status === validStatus);
+  }
+  if (q) {
+    results = results.filter((lead) => matchesSearchQuery(lead, q));
+  }
+
+  return results.slice(0, limit);
 }
 
 /**
@@ -178,7 +187,7 @@ export async function buildDailySummary(
   const startTs = Timestamp.fromDate(start);
   const endTs = Timestamp.fromDate(end);
 
-  const [leadsSnap, failedSnap] = await Promise.all([
+  const [leadsSnap, webhooksSnap] = await Promise.all([
     db
       .collection('leads')
       .where('createdAt', '>=', startTs)
@@ -186,10 +195,8 @@ export async function buildDailySummary(
       .get(),
     db
       .collection('webhook_deliveries')
-      .where('status', '==', 'failed')
       .where('createdAt', '>=', startTs)
       .where('createdAt', '<', endTs)
-      .count()
       .get(),
   ]);
 
@@ -213,6 +220,10 @@ export async function buildDailySummary(
     }
   }
 
+  const failedWebhooks = webhooksSnap.docs.filter(
+    (doc) => doc.data()?.status === 'failed'
+  ).length;
+
   return {
     date: dateStr,
     timezone: 'Asia/Kolkata',
@@ -221,7 +232,7 @@ export async function buildDailySummary(
     total: leadsSnap.docs.length,
     byStatus,
     byBudget,
-    failedWebhooks: failedSnap.data().count,
+    failedWebhooks,
     generatedAt: new Date().toISOString(),
   };
 }
