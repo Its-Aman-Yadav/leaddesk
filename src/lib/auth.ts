@@ -74,8 +74,62 @@ function parseCookieHeader(header: string | null): Record<string, string> {
   return out;
 }
 
+/**
+ * Rejects cross-site browser mutations as defense-in-depth alongside SameSite=Lax cookies.
+ * Allows requests without Origin/Sec-Fetch-Site headers (e.g. non-browser API tests/curl).
+ */
+export function isSameOriginRequest(req: Request): boolean {
+  const fetchSite = req.headers.get('sec-fetch-site')?.trim().toLowerCase();
+  if (fetchSite && fetchSite === 'cross-site') {
+    return false;
+  }
+
+  const origin = req.headers.get('origin')?.trim();
+  if (origin) {
+    let originHost: string;
+    try {
+      originHost = new URL(origin).host.toLowerCase();
+    } catch {
+      return false;
+    }
+
+    const requestHost = (
+      req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() ||
+      req.headers.get('host')?.trim() ||
+      (() => {
+        try {
+          return new URL(req.url).host;
+        } catch {
+          return '';
+        }
+      })()
+    ).toLowerCase();
+
+    if (!requestHost || originHost !== requestHost) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Validates that a dynamic Firestore document ID cannot traverse paths or match reserved names.
+ */
+export function isValidFirestoreDocId(id: string): boolean {
+  if (!id || id.length > 128) return false;
+  if (id === '.' || id === '..') return false;
+  if (id.includes('/')) return false;
+  if (/^__.*__$/.test(id)) return false;
+  return true;
+}
+
 export function readSessionTokenFromRequest(req: Request): string | undefined {
   const parsed = parseCookieHeader(req.headers.get('cookie'));
+  // In production HTTPS, trust only the __Host- prefixed cookie to resist subdomain cookie tossing.
+  if (isRequestSecure(req) && process.env.NODE_ENV === 'production') {
+    return parsed[`__Host-${COOKIE_BASE_NAME}`];
+  }
   return parsed[`__Host-${COOKIE_BASE_NAME}`] ?? parsed[COOKIE_BASE_NAME];
 }
 

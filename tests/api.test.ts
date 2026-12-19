@@ -79,7 +79,8 @@ import { GET as exportLeadsCsv } from '@/app/api/admin/leads/export/route';
 import { POST as createSession } from '@/app/api/auth/session/route';
 import { GET as dailyCron } from '@/app/api/cron/daily/route';
 import { POST as submitLead } from '@/app/api/leads/route';
-import { sendQualifiedWebhook } from '@/lib/webhook';
+import { parseWebhookUrl, sendQualifiedWebhook } from '@/lib/webhook';
+import { isSameOriginRequest, isValidFirestoreDocId } from '@/lib/auth';
 import type { LeadDTO } from '@/lib/types';
 
 const TEST_CRON_SECRET = 'test-cron-secret-value-456';
@@ -507,5 +508,56 @@ describe('Firebase session auth, filtering, status history, CSV export, and Part
     expect(json.byBudget['Above ₹5,00,000']).toBe(1);
     expect(json.byBudget['Not sure yet']).toBe(0);
     expect((await fakeDb.collection('cron_runs').get()).size).toBe(1);
+  });
+
+  it('blocks SSRF webhook targets, cross-site mutations, and reserved Firestore doc IDs', async () => {
+    expect(() => parseWebhookUrl('http://169.254.169.254/latest/meta-data')).toThrow();
+    expect(() => parseWebhookUrl('https://169.254.169.254/latest/meta-data')).toThrow();
+    expect(() => parseWebhookUrl('https://10.0.0.5/hook')).toThrow();
+    expect(() => parseWebhookUrl('https://192.168.1.1/hook')).toThrow();
+    expect(() => parseWebhookUrl('https://user:pass@hooks.example.com/hook')).toThrow();
+    expect(() => parseWebhookUrl('http://hooks.example.com/hook')).toThrow();
+    expect(parseWebhookUrl('https://hooks.example.com/hook').hostname).toBe('hooks.example.com');
+
+    expect(isValidFirestoreDocId('__bad__')).toBe(false);
+    expect(isValidFirestoreDocId('..')).toBe(false);
+    expect(isValidFirestoreDocId('a/b')).toBe(false);
+    expect(isValidFirestoreDocId('abc123XYZ')).toBe(true);
+
+    const crossSiteReq = new Request('https://leaddesk.vercel.app/api/auth/session', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        origin: 'https://evil.example',
+        'sec-fetch-site': 'cross-site',
+        host: 'leaddesk.vercel.app',
+      },
+      body: JSON.stringify({ idToken: 'valid-firebase-id-token-payload' }),
+    });
+    expect(isSameOriginRequest(crossSiteReq)).toBe(false);
+    expect((await createSession(crossSiteReq)).status).toBe(403);
+
+    const sameSiteReq = new Request('https://leaddesk.vercel.app/api/auth/session', {
+      method: 'POST',
+      headers: {
+        origin: 'https://leaddesk.vercel.app',
+        'sec-fetch-site': 'same-origin',
+        host: 'leaddesk.vercel.app',
+      },
+    });
+    expect(isSameOriginRequest(sameSiteReq)).toBe(true);
+
+    const badPatch = await patchLead(
+      new Request('http://localhost:3000/api/admin/leads/__reserved__', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: await getAdminCookie(),
+        },
+        body: JSON.stringify({ status: 'contacted' }),
+      }),
+      { params: Promise.resolve({ id: '__reserved__' }) }
+    );
+    expect(badPatch.status).toBe(400);
   });
 });

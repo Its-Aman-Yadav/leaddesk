@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getAdminSession } from '@/lib/auth';
+import { getAdminSession, isSameOriginRequest, isValidFirestoreDocId } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { readJsonBody } from '@/lib/http';
 import { mapLeadDoc } from '@/lib/leads';
@@ -9,6 +9,10 @@ import { sendQualifiedWebhook } from '@/lib/webhook';
 export const runtime = 'nodejs';
 
 export async function POST(req: Request) {
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ ok: false, error: 'Cross-site request rejected.' }, { status: 403 });
+  }
+
   const session = await getAdminSession(req);
   if (!session) {
     return NextResponse.json({ ok: false, error: 'Unauthorized.' }, { status: 401 });
@@ -20,7 +24,7 @@ export async function POST(req: Request) {
   }
 
   const leadId = typeof body.data.leadId === 'string' ? body.data.leadId.trim() : '';
-  if (!leadId || leadId.length > 128 || leadId.includes('/')) {
+  if (!isValidFirestoreDocId(leadId)) {
     return NextResponse.json({ ok: false, error: 'Invalid leadId.' }, { status: 400 });
   }
 
@@ -35,7 +39,10 @@ export async function POST(req: Request) {
       db,
       mapLeadDoc(snap.id, snap.data() as Partial<LeadDocument>)
     );
-    return NextResponse.json({ ok: true, webhook }, { status: 200 });
+    return NextResponse.json(
+      { ok: true, webhook },
+      { status: 200, headers: { 'Cache-Control': 'no-store' } }
+    );
   } catch (err) {
     console.error('[POST /api/admin/webhooks/retry] Retry failed:', err);
     return NextResponse.json(

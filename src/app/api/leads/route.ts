@@ -50,9 +50,10 @@ export async function POST(req: Request) {
     );
   }
 
-  const ipHash = hashClientIp(getClientIp(req));
+  let ipHash;
   let rateLimit;
   try {
+    ipHash = hashClientIp(getClientIp(req));
     rateLimit = await consumeRateLimit(
       db,
       'lead_submit',

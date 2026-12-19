@@ -1,6 +1,6 @@
 import { Timestamp } from 'firebase-admin/firestore';
 import { NextResponse } from 'next/server';
-import { getAdminSession } from '@/lib/auth';
+import { getAdminSession, isSameOriginRequest, isValidFirestoreDocId } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { readJsonBody } from '@/lib/http';
 import { mapLeadDoc } from '@/lib/leads';
@@ -14,13 +14,17 @@ export async function PATCH(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ ok: false, error: 'Cross-site request rejected.' }, { status: 403 });
+  }
+
   const session = await getAdminSession(req);
   if (!session) {
     return NextResponse.json({ ok: false, error: 'Unauthorized.' }, { status: 401 });
   }
 
   const { id } = await context.params;
-  if (!id || id.length > 128 || id.includes('/')) {
+  if (!isValidFirestoreDocId(id)) {
     return NextResponse.json({ ok: false, error: 'Invalid lead ID.' }, { status: 400 });
   }
 

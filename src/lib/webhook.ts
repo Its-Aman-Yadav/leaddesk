@@ -16,19 +16,57 @@ export interface WebhookOptions {
   webhookSecret?: string;
 }
 
+function isPrivateOrMetadataHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'metadata.google.internal' || host === 'metadata') return true;
+
+  // IPv6 private/link-local/unspecified checks
+  if (host === '::' || host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) {
+    return true;
+  }
+
+  // IPv4 literal checks
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // AWS/GCP/Azure link-local metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  }
+  return false;
+}
+
 /**
- * Validates that the configured webhook URL uses https (or http only on loopback for dev/tests).
+ * Validates that the configured webhook URL uses https (http only on loopback outside production)
+ * and blocks private/link-local/metadata IP targets to reduce SSRF risk.
  */
 export function parseWebhookUrl(rawUrl: string): URL {
   const url = new URL(rawUrl);
-  const isLoopback =
-    url.hostname === 'localhost' ||
-    url.hostname === '127.0.0.1' ||
-    url.hostname === '::1';
+  if (url.username || url.password) {
+    throw new Error('QUALIFIED_WEBHOOK_URL must not contain embedded credentials.');
+  }
+
+  const host = url.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  const allowLoopback = process.env.NODE_ENV !== 'production';
+
+  if (isLoopback) {
+    if (!allowLoopback) {
+      throw new Error('QUALIFIED_WEBHOOK_URL cannot target localhost in production.');
+    }
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      return url;
+    }
+  }
+
+  if (isPrivateOrMetadataHost(host)) {
+    throw new Error('QUALIFIED_WEBHOOK_URL cannot target private or cloud metadata addresses.');
+  }
 
   if (url.protocol === 'https:') return url;
-  if (url.protocol === 'http:' && isLoopback) return url;
-  throw new Error('QUALIFIED_WEBHOOK_URL must use https:// (http:// is allowed only for localhost).');
+  throw new Error('QUALIFIED_WEBHOOK_URL must use https://.');
 }
 
 function sanitizeTargetLabel(url: URL): string {
@@ -173,6 +211,7 @@ export async function sendQualifiedWebhook(
         method: 'POST',
         headers,
         body,
+        redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       });
       lastHttpStatus = response.status;

@@ -27,10 +27,21 @@ export function getClientIp(req: Request): string {
 
 /**
  * One-way HMAC hash of the caller IP so raw IP addresses are not stored in Firestore.
+ * Fails closed in production if RATE_LIMIT_SALT is missing or weak.
  */
 export function hashClientIp(ip: string): string {
-  const salt = process.env.RATE_LIMIT_SALT?.trim() || 'leaddesk-dev-salt';
-  return crypto.createHmac('sha256', salt).update(ip, 'utf8').digest('hex').slice(0, 32);
+  const configured = process.env.RATE_LIMIT_SALT?.trim();
+  if (!configured || configured.length < 16) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('RATE_LIMIT_SALT must be set to at least 16 random characters in production.');
+    }
+    return crypto
+      .createHmac('sha256', 'leaddesk-dev-salt')
+      .update(ip, 'utf8')
+      .digest('hex')
+      .slice(0, 32);
+  }
+  return crypto.createHmac('sha256', configured).update(ip, 'utf8').digest('hex').slice(0, 32);
 }
 
 /**

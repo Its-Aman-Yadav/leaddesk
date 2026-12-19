@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { buildSessionCookieOptions, isRequestSecure } from '@/lib/auth';
+import { buildSessionCookieOptions, isRequestSecure, isSameOriginRequest } from '@/lib/auth';
 import {
   LOGIN_RATE_LIMIT_MAX,
   LOGIN_RATE_LIMIT_WINDOW_MS,
@@ -22,6 +22,10 @@ export const runtime = 'nodejs';
 const MAX_RECENT_AUTH_SECONDS = 5 * 60;
 
 export async function POST(req: Request) {
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ ok: false, error: 'Cross-site request rejected.' }, { status: 403 });
+  }
+
   if (!isFirebaseAdminConfigured() || getAllowedAdminEmails().length === 0) {
     return NextResponse.json(
       {
@@ -44,14 +48,24 @@ export async function POST(req: Request) {
     );
   }
 
-  const ipHash = hashClientIp(getClientIp(req));
-  const rateLimit = await consumeRateLimit(
-    db,
-    'admin_login',
-    ipHash,
-    LOGIN_RATE_LIMIT_MAX,
-    LOGIN_RATE_LIMIT_WINDOW_MS
-  );
+  let ipHash;
+  let rateLimit;
+  try {
+    ipHash = hashClientIp(getClientIp(req));
+    rateLimit = await consumeRateLimit(
+      db,
+      'admin_login',
+      ipHash,
+      LOGIN_RATE_LIMIT_MAX,
+      LOGIN_RATE_LIMIT_WINDOW_MS
+    );
+  } catch (err) {
+    console.error('[POST /api/auth/session] Rate limit error:', err);
+    return NextResponse.json(
+      { ok: false, error: 'Authentication service is temporarily unavailable.' },
+      { status: 503 }
+    );
+  }
 
   if (!rateLimit.allowed) {
     return NextResponse.json(
@@ -109,7 +123,7 @@ export async function POST(req: Request) {
     const isSecure = isRequestSecure(req);
     const res = NextResponse.json(
       { ok: true, email: decoded.email.toLowerCase() },
-      { status: 200 }
+      { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
     res.cookies.set({
       ...buildSessionCookieOptions(isSecure, Math.floor(SESSION_TTL_MS / 1000)),
