@@ -51,5 +51,5 @@ Sign in at **`/admin`** and look at the **Automation Status** strip near the top
 
 ### If the enquiry form is completely down
 1. Confirm your own internet connection and refresh once.
-2. Check the hosting status page (Vercel/Render) and database status page (MongoDB Atlas).
+2. Check the hosting status page (Vercel/Render) and the [Firebase Status Dashboard](https://status.firebase.google.com/) (Authentication & Cloud Firestore).
 3. Notify the developer immediately (and tag your designated backup if urgent and unresolved after 4 hours, per team SOP).

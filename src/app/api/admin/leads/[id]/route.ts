@@ -1,9 +1,9 @@
-import { ObjectId } from 'mongodb';
+import { Timestamp } from 'firebase-admin/firestore';
 import { NextResponse } from 'next/server';
 import { getAdminSession } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { readJsonBody } from '@/lib/http';
-import { mapLeadToDto } from '@/lib/leads';
+import { mapLeadDoc } from '@/lib/leads';
 import type { LeadDocument } from '@/lib/types';
 import { statusUpdateSchema, toFieldErrors } from '@/lib/validation';
 import { sendQualifiedWebhook } from '@/lib/webhook';
@@ -20,7 +20,7 @@ export async function PATCH(
   }
 
   const { id } = await context.params;
-  if (!ObjectId.isValid(id)) {
+  if (!id || id.length > 128 || id.includes('/')) {
     return NextResponse.json({ ok: false, error: 'Invalid lead ID.' }, { status: 400 });
   }
 
@@ -42,56 +42,74 @@ export async function PATCH(
   }
 
   try {
-    const db = await getDb();
-    const leads = db.collection<LeadDocument>('leads');
-    const objectId = new ObjectId(id);
+    const db = getDb();
+    const docRef = db.collection('leads').doc(id);
+    const nextStatus = validated.data.status;
+    const note = validated.data.note;
 
-    const existing = await leads.findOne({ _id: objectId });
-    if (!existing) {
+    const txResult = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(docRef);
+      if (!snap.exists) {
+        return { kind: 'not_found' as const };
+      }
+
+      const existing = snap.data() as Partial<LeadDocument>;
+      const statusChanged = existing.status !== nextStatus;
+
+      if (!statusChanged && !note) {
+        return {
+          kind: 'unchanged' as const,
+          lead: mapLeadDoc(snap.id, existing),
+        };
+      }
+
+      const nowTs = Timestamp.now();
+      const historyEntry = {
+        status: nextStatus,
+        changedAt: nowTs,
+        ...(note ? { note } : {}),
+      };
+      const nextHistory = [...(existing.statusHistory ?? []), historyEntry];
+
+      tx.update(docRef, {
+        status: nextStatus,
+        updatedAt: nowTs,
+        statusHistory: nextHistory,
+      });
+
+      const updatedDoc: Partial<LeadDocument> = {
+        ...existing,
+        status: nextStatus,
+        updatedAt: nowTs,
+        statusHistory: nextHistory,
+      };
+
+      return {
+        kind: 'updated' as const,
+        statusChanged,
+        lead: mapLeadDoc(snap.id, updatedDoc),
+      };
+    });
+
+    if (txResult.kind === 'not_found') {
       return NextResponse.json({ ok: false, error: 'Lead not found.' }, { status: 404 });
     }
 
-    const nextStatus = validated.data.status;
-    const note = validated.data.note;
-    const statusChanged = existing.status !== nextStatus;
-
-    if (!statusChanged && !note) {
+    if (txResult.kind === 'unchanged') {
       return NextResponse.json(
-        { ok: true, lead: mapLeadToDto(existing), webhook: null },
+        { ok: true, lead: txResult.lead, webhook: null },
         { status: 200 }
       );
     }
 
-    const now = new Date();
-    const historyEntry = {
-      status: nextStatus,
-      changedAt: now,
-      ...(note ? { note } : {}),
-    };
-
-    const updatedDoc = await leads.findOneAndUpdate(
-      { _id: objectId },
-      {
-        $set: { status: nextStatus, updatedAt: now },
-        $push: { statusHistory: historyEntry },
-      },
-      { returnDocument: 'after' }
-    );
-
-    if (!updatedDoc) {
-      return NextResponse.json({ ok: false, error: 'Lead not found.' }, { status: 404 });
-    }
-
-    const leadDto = mapLeadToDto(updatedDoc);
-
     // Fire the qualified webhook inline so serverless runtimes do not cancel the request after responding.
     let webhook = null;
-    if (statusChanged && nextStatus === 'qualified') {
-      webhook = await sendQualifiedWebhook(db, leadDto);
+    if (txResult.statusChanged && nextStatus === 'qualified') {
+      webhook = await sendQualifiedWebhook(db, txResult.lead);
     }
 
     return NextResponse.json(
-      { ok: true, lead: leadDto, webhook },
+      { ok: true, lead: txResult.lead, webhook },
       { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {

@@ -5,7 +5,6 @@
   "description": "LeadDesk — lightweight lead capture, deduplication, spam protection, and operations dashboard",
   "scripts": {
     "dev": "next dev",
-    "dev:demo": "node scripts/dev-demo.mjs",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
@@ -16,7 +15,6 @@
     "firebase": "^13.5.1",
     "firebase-admin": "^14.7.0",
     "lucide-react": "^0.511.0",
-    "mongodb": "^6.16.0",
     "next": "^15.3.3",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -27,7 +25,6 @@
     "@types/node": "^22.15.29",
     "@types/react": "^19.1.6",
     "@types/react-dom": "^19.1.5",
-    "mongodb-memory-server": "^10.1.4",
     "tailwindcss": "^4.1.8",
     "typescript": "^5.8.3",
     "vitest": "^3.2.2"

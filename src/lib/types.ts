@@ -1,14 +1,13 @@
-import type { ObjectId } from 'mongodb';
+import type { Timestamp } from 'firebase-admin/firestore';
 import type { BudgetOption, LeadStatus } from './constants';
 
 export interface StatusHistoryEntry {
   status: LeadStatus;
-  changedAt: Date;
+  changedAt: Timestamp | Date | string;
   note?: string;
 }
 
 export interface LeadDocument {
-  _id: ObjectId;
   name: string;
   email: string;
   phone: string;
@@ -18,8 +17,8 @@ export interface LeadDocument {
   status: LeadStatus;
   statusHistory: StatusHistoryEntry[];
   submissionCount: number;
-  createdAt: Date;
-  updatedAt: Date;
+  createdAt: Timestamp | Date;
+  updatedAt: Timestamp | Date;
   lastIpHash: string;
 }
 
@@ -45,7 +44,6 @@ export interface LeadDTO {
 export type WebhookDeliveryStatus = 'delivered' | 'failed' | 'skipped';
 
 export interface WebhookDeliveryDocument {
-  _id: ObjectId;
   deliveryId: string;
   leadId: string;
   leadName: string;
@@ -57,7 +55,7 @@ export interface WebhookDeliveryDocument {
   lastHttpStatus: number | null;
   lastError: string | null;
   durationMs: number;
-  createdAt: Date;
+  createdAt: Timestamp | Date;
 }
 
 export interface WebhookDeliveryDTO {
@@ -77,12 +75,11 @@ export interface WebhookDeliveryDTO {
 }
 
 export interface CronRunDocument {
-  _id: ObjectId;
   job: 'daily-summary';
   targetDate: string;
   totalLeads: number;
   failedWebhooks: number;
-  ranAt: Date;
+  ranAt: Timestamp | Date;
 }
 
 export interface DailySummaryResponse {

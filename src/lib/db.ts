@@ -1,121 +1,55 @@
-import { MongoClient, type Db } from 'mongodb';
+import { getFirestore, Timestamp, type Firestore } from 'firebase-admin/firestore';
+import { getFirebaseAdminApp } from './firebase-admin';
 
-interface CachedMongo {
-  client: MongoClient | null;
-  db: Db | null;
-  promise: Promise<{ client: MongoClient; db: Db }> | null;
-  uri: string | null;
-  indexesReady: boolean;
-}
-
-const globalForMongo = globalThis as typeof globalThis & {
-  __leaddeskMongo?: CachedMongo;
+const globalForFirestore = globalThis as typeof globalThis & {
+  __leaddeskFirestore?: Firestore;
+  __leaddeskFirestoreSettingsApplied?: boolean;
 };
 
-const cache: CachedMongo = (globalForMongo.__leaddeskMongo ??= {
-  client: null,
-  db: null,
-  promise: null,
-  uri: null,
-  indexesReady: false,
-});
-
-function getDatabaseName(uri: string): string {
-  if (process.env.MONGODB_DB_NAME?.trim()) {
-    return process.env.MONGODB_DB_NAME.trim();
-  }
-  try {
-    const parsed = new URL(uri);
-    const dbFromPath = parsed.pathname.replace(/^\//, '').trim();
-    if (dbFromPath) return dbFromPath;
-  } catch {
-    // Fallback if URI cannot be parsed by standard URL constructor
-  }
-  return 'leaddesk';
-}
-
-export async function ensureIndexes(db: Db): Promise<void> {
-  await Promise.all([
-    db.collection('leads').createIndex({ createdAt: -1 }),
-    db.collection('leads').createIndex({ email: 1, updatedAt: -1 }),
-    db.collection('leads').createIndex({ phone: 1, updatedAt: -1 }),
-    db.collection('leads').createIndex({ budget: 1, createdAt: -1 }),
-    db.collection('leads').createIndex({ status: 1, createdAt: -1 }),
-    db
-      .collection('rate_limits')
-      .createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-    db.collection('webhook_deliveries').createIndex({ createdAt: -1 }),
-    db.collection('webhook_deliveries').createIndex({ leadId: 1, createdAt: -1 }),
-    db.collection('cron_runs').createIndex({ ranAt: -1 }),
-  ]);
-}
-
 /**
- * Returns a cached MongoDB Db instance (safe across Next.js hot reloads and warm serverless invocations).
- * Fails loudly when MONGODB_URI is not configured so production never silently falls back to ephemeral memory.
+ * Returns the cached Cloud Firestore Admin instance (shared across warm serverless invocations).
+ * Supports an optional FIRESTORE_DATABASE_ID (defaults to "(default)").
  */
-export async function getDb(): Promise<Db> {
-  const uri = process.env.MONGODB_URI?.trim();
-  if (!uri) {
-    throw new Error('MONGODB_URI environment variable is not configured.');
-  }
+export function getDb(): Firestore {
+  if (!globalForFirestore.__leaddeskFirestore) {
+    const app = getFirebaseAdminApp();
+    const databaseId = process.env.FIRESTORE_DATABASE_ID?.trim();
+    const db = databaseId && databaseId !== '(default)'
+      ? getFirestore(app, databaseId)
+      : getFirestore(app);
 
-  // Reconnect if test suite swapped the URI.
-  if (cache.db && cache.uri === uri) {
-    if (!cache.indexesReady) {
-      await ensureIndexes(cache.db);
-      cache.indexesReady = true;
+    if (!globalForFirestore.__leaddeskFirestoreSettingsApplied) {
+      db.settings({ ignoreUndefinedProperties: true });
+      globalForFirestore.__leaddeskFirestoreSettingsApplied = true;
     }
-    return cache.db;
-  }
 
-  if (cache.client && cache.uri !== uri) {
-    await cache.client.close();
-    cache.client = null;
-    cache.db = null;
-    cache.promise = null;
-    cache.indexesReady = false;
+    globalForFirestore.__leaddeskFirestore = db;
   }
-
-  if (!cache.promise) {
-    const client = new MongoClient(uri, {
-      maxPoolSize: 10,
-      serverSelectionTimeoutMS: 5000,
-    });
-    cache.uri = uri;
-    cache.promise = client.connect().then(async (connected) => {
-      const db = connected.db(getDatabaseName(uri));
-      await ensureIndexes(db);
-      cache.client = connected;
-      cache.db = db;
-      cache.indexesReady = true;
-      return { client: connected, db };
-    });
-  }
-
-  try {
-    const { db } = await cache.promise;
-    return db;
-  } catch (err) {
-    cache.promise = null;
-    cache.client = null;
-    cache.db = null;
-    cache.uri = null;
-    cache.indexesReady = false;
-    throw err;
-  }
+  return globalForFirestore.__leaddeskFirestore;
 }
 
 /**
- * Closes and clears the cached MongoDB connection (used by automated tests on teardown).
+ * Converts a Firestore Timestamp, Date, or ISO string to an ISO-8601 UTC string.
  */
-export async function closeDb(): Promise<void> {
-  if (cache.client) {
-    await cache.client.close();
+export function toIsoString(value: unknown): string {
+  if (value instanceof Timestamp) return value.toDate().toISOString();
+  if (value && typeof value === 'object' && 'toDate' in value && typeof (value as { toDate: () => Date }).toDate === 'function') {
+    return (value as { toDate: () => Date }).toDate().toISOString();
   }
-  cache.client = null;
-  cache.db = null;
-  cache.promise = null;
-  cache.uri = null;
-  cache.indexesReady = false;
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'string') return value;
+  return new Date(0).toISOString();
+}
+
+/**
+ * Converts a Firestore Timestamp, Date, or ISO string to a JS Date.
+ */
+export function toDate(value: unknown): Date {
+  if (value instanceof Timestamp) return value.toDate();
+  if (value && typeof value === 'object' && 'toDate' in value && typeof (value as { toDate: () => Date }).toDate === 'function') {
+    return (value as { toDate: () => Date }).toDate();
+  }
+  if (value instanceof Date) return value;
+  if (typeof value === 'string' || typeof value === 'number') return new Date(value);
+  return new Date(0);
 }

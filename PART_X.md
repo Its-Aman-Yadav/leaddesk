@@ -5,7 +5,7 @@
 Posted at **18:30 IST** as a **single message** in the team channel in the exact required format (edit items/hours to match your actual day before sending; if blocked for >4 hours, also tag your **backup**, not the founder):
 
 ```text
-Done: Built LeadDesk enquiry form, MongoDB dedupe & rate limiting; Added admin dashboard with status history, CSV export & webhooks; Wrote 14 automated tests plus Bug Hunt & Operations docs | Blocked: none | Next: Deploy to Vercel + MongoDB Atlas and run live smoke checks | Hours: 8.5
+Done: Built LeadDesk enquiry form, Cloud Firestore dedupe & rate limiting; Added Firebase Auth + Forgot Password admin dashboard with status history, CSV export & webhooks; Wrote 14 automated tests plus Bug Hunt & Operations docs | Blocked: none | Next: Deploy to Vercel, enable Firestore + Auth rules, and run live smoke checks | Hours: 8.5
 ```
 
 > **Note on escalation rule:** `Blocked` is `none`, so no backup tag is required. If deployment or Atlas access ever stayed blocked for more than 4 hours, append `@<backup-handle>` (never the founder).
@@ -71,7 +71,7 @@ flowchart TD
    - Sends JSON payload (`event`, `deliveryId`, `triggeredAt`, `lead`) via `POST` to `QUALIFIED_WEBHOOK_URL`.
    - Adds optional HMAC-SHA256 signature header (`X-LeadDesk-Signature: sha256=...`) when `WEBHOOK_SECRET` is configured.
    - Retries up to **3 attempts** with exponential backoff (`400ms`, `1200ms`) on timeouts (`5s`), network errors, `408`, `429`, and `5xx` responses; skips retries on permanent `4xx` responses.
-   - Writes every outcome (`delivered`, `failed`, `skipped`) to `webhook_deliveries` in MongoDB (stripping URL query tokens) and surfaces them in `/admin` with a one-click **Retry webhook** button.
+   - Writes every outcome (`delivered`, `failed`, `skipped`) to `webhook_deliveries` in Cloud Firestore (stripping URL query tokens) and surfaces them in `/admin` with a one-click **Retry webhook** button.
 
 2. **Daily summary endpoint (`GET /api/cron/daily`)**
    - Protected by secret header: accepts `x-cron-secret: <CRON_SECRET>` or `Authorization: Bearer <CRON_SECRET>` (for native Vercel Cron compatibility), checked via SHA-256 + `crypto.timingSafeEqual`.

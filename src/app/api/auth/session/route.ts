@@ -35,7 +35,7 @@ export async function POST(req: Request) {
 
   let db;
   try {
-    db = await getDb();
+    db = getDb();
   } catch (err) {
     console.error('[POST /api/auth/session] Database error:', err);
     return NextResponse.json(

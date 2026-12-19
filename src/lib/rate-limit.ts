@@ -1,11 +1,5 @@
 import crypto from 'node:crypto';
-import type { Db } from 'mongodb';
-
-interface RateLimitDoc {
-  _id: string;
-  count: number;
-  expiresAt: Date;
-}
+import { Timestamp, type Firestore } from 'firebase-admin/firestore';
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -32,7 +26,7 @@ export function getClientIp(req: Request): string {
 }
 
 /**
- * One-way HMAC hash of the caller IP so raw IP addresses are not stored in MongoDB.
+ * One-way HMAC hash of the caller IP so raw IP addresses are not stored in Firestore.
  */
 export function hashClientIp(ip: string): string {
   const salt = process.env.RATE_LIMIT_SALT?.trim() || 'leaddesk-dev-salt';
@@ -40,12 +34,12 @@ export function hashClientIp(ip: string): string {
 }
 
 /**
- * Atomic MongoDB-backed fixed-window rate limiter.
- * Works reliably across Vercel serverless cold starts and multiple instances;
- * MongoDB's TTL index automatically deletes expired buckets.
+ * Atomic Cloud Firestore transaction-backed fixed-window rate limiter.
+ * Works reliably across Vercel serverless cold starts and multiple instances.
+ * Enable a Firestore TTL policy on `rate_limits.expiresAt` to auto-delete expired buckets.
  */
 export async function consumeRateLimit(
-  db: Db,
+  db: Firestore,
   namespace: string,
   identifierHash: string,
   limit: number,
@@ -54,19 +48,20 @@ export async function consumeRateLimit(
 ): Promise<RateLimitResult> {
   const windowStartMs = Math.floor(nowMs / windowMs) * windowMs;
   const resetAt = new Date(windowStartMs + windowMs);
-  const key = `${namespace}:${identifierHash}:${windowStartMs}`;
+  const docId = `${namespace}_${identifierHash}_${windowStartMs}`;
+  const docRef = db.collection('rate_limits').doc(docId);
 
-  const collection = db.collection<RateLimitDoc>('rate_limits');
-  const updated = await collection.findOneAndUpdate(
-    { _id: key },
-    {
-      $inc: { count: 1 },
-      $setOnInsert: { expiresAt: new Date(resetAt.getTime() + 60_000) },
-    },
-    { upsert: true, returnDocument: 'after' }
-  );
+  const count = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+    const currentCount = snap.exists ? Number(snap.data()?.count ?? 0) : 0;
+    const nextCount = currentCount + 1;
+    tx.set(docRef, {
+      count: nextCount,
+      expiresAt: Timestamp.fromMillis(resetAt.getTime() + 60_000),
+    });
+    return nextCount;
+  });
 
-  const count = updated?.count ?? 1;
   const allowed = count <= limit;
   const remaining = Math.max(0, limit - count);
   const retryAfterSeconds = Math.max(1, Math.ceil((resetAt.getTime() - nowMs) / 1000));

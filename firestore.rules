@@ -1,0 +1,44 @@
+rules_version = '2';
+
+// ===============================================================
+// LeadDesk Cloud Firestore Security Rules (Closed-Door / Default Deny)
+// ===============================================================
+//
+// All direct client-side reads and writes are explicitly denied.
+//
+// Architecture:
+//   - LeadDesk is a Next.js App Router application (`src/app/api/**`) that
+//     accesses Cloud Firestore strictly from server-side route handlers via
+//     the Firebase Admin SDK (`firebase-admin/firestore`), which bypasses
+//     client Security Rules.
+//   - There is no direct client-side Firestore SDK usage in the browser;
+//     `src/lib/firebase-client.ts` initializes `firebase/auth` only.
+//   - Admin API routes authenticate callers via Firebase session cookies
+//     (verified with revocation checks) combined with the `ADMIN_EMAILS`
+//     allowlist (and optional verified-email check) before calling the
+//     Admin SDK. Automated cron routes verify `CRON_SECRET`.
+//
+// Server-only collections (all contain PII or internal operational state):
+//   - `leads`              : Lead submissions (name, email, phone, company,
+//                            budget, message, status, statusHistory,
+//                            submissionCount, createdAt, updatedAt, lastIpHash)
+//   - `rate_limits`        : Fixed-window rate-limit buckets (count, expiresAt)
+//   - `webhook_deliveries` : Outbound webhook logs (deliveryId, leadId,
+//                            leadName, leadEmail, event, target, status,
+//                            attempts, lastHttpStatus, lastError, durationMs,
+//                            createdAt)
+//   - `cron_runs`          : Daily summary job logs (job, targetDate,
+//                            totalLeads, failedWebhooks, ranAt)
+//
+// If direct browser Firestore access is ever introduced in the future,
+// replace this deny-all rule with least-privilege, schema-validated rules
+// for each collection and verify them in the Firebase Emulator Suite.
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

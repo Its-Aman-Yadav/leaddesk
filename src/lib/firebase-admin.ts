@@ -10,37 +10,48 @@ function getPrivateKey(): string | undefined {
 export function isFirebaseAdminConfigured(): boolean {
   const projectId = process.env.FIREBASE_PROJECT_ID?.trim();
   if (!projectId) return false;
-  if (process.env.FIREBASE_AUTH_EMULATOR_HOST?.trim()) return true;
+  if (
+    process.env.FIREBASE_AUTH_EMULATOR_HOST?.trim() ||
+    process.env.FIRESTORE_EMULATOR_HOST?.trim()
+  ) {
+    return true;
+  }
   return Boolean(process.env.FIREBASE_CLIENT_EMAIL?.trim() && getPrivateKey());
 }
 
 /**
- * Returns the lazily initialized Firebase Admin Auth instance.
- * Supports service-account env vars (production) or FIREBASE_AUTH_EMULATOR_HOST (local tests/dev).
+ * Returns the lazily initialized Firebase Admin App singleton shared by Auth and Firestore.
+ * Supports service-account env vars (production) or local emulator hosts (dev/tests).
  */
-export function getFirebaseAdminAuth(): Auth {
+export function getFirebaseAdminApp(): App {
   if (!isFirebaseAdminConfigured()) {
     throw new Error(
       'Firebase Admin is not configured. Set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY.'
     );
   }
 
-  let app: App;
   if (getApps().length > 0) {
-    app = getApp();
-  } else if (process.env.FIREBASE_AUTH_EMULATOR_HOST?.trim()) {
-    app = initializeApp({ projectId: process.env.FIREBASE_PROJECT_ID!.trim() });
-  } else {
-    app = initializeApp({
-      credential: cert({
-        projectId: process.env.FIREBASE_PROJECT_ID!.trim(),
-        clientEmail: process.env.FIREBASE_CLIENT_EMAIL!.trim(),
-        privateKey: getPrivateKey()!,
-      }),
-    });
+    return getApp();
   }
 
-  return getAuth(app);
+  if (
+    process.env.FIREBASE_AUTH_EMULATOR_HOST?.trim() ||
+    process.env.FIRESTORE_EMULATOR_HOST?.trim()
+  ) {
+    return initializeApp({ projectId: process.env.FIREBASE_PROJECT_ID!.trim() });
+  }
+
+  return initializeApp({
+    credential: cert({
+      projectId: process.env.FIREBASE_PROJECT_ID!.trim(),
+      clientEmail: process.env.FIREBASE_CLIENT_EMAIL!.trim(),
+      privateKey: getPrivateKey()!,
+    }),
+  });
+}
+
+export function getFirebaseAdminAuth(): Auth {
+  return getAuth(getFirebaseAdminApp());
 }
 
 /**

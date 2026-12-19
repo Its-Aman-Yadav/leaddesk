@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import type { Db } from 'mongodb';
+import { Timestamp, type Firestore } from 'firebase-admin/firestore';
+import { toIsoString } from './db';
 import type { LeadDTO, WebhookDeliveryDocument, WebhookDeliveryDTO } from './types';
 
 const DEFAULT_MAX_ATTEMPTS = 3;
@@ -47,31 +48,34 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export function mapWebhookDeliveryDto(doc: WebhookDeliveryDocument): WebhookDeliveryDTO {
+export function mapWebhookDeliveryDoc(
+  id: string,
+  doc: Partial<WebhookDeliveryDocument>
+): WebhookDeliveryDTO {
   return {
-    id: doc._id.toString(),
-    deliveryId: doc.deliveryId,
-    leadId: doc.leadId,
-    leadName: doc.leadName,
-    leadEmail: doc.leadEmail,
-    event: doc.event,
-    target: doc.target,
-    status: doc.status,
-    attempts: doc.attempts,
-    lastHttpStatus: doc.lastHttpStatus,
-    lastError: doc.lastError,
-    durationMs: doc.durationMs,
-    createdAt: doc.createdAt.toISOString(),
+    id,
+    deliveryId: doc.deliveryId ?? id,
+    leadId: doc.leadId ?? '',
+    leadName: doc.leadName ?? '',
+    leadEmail: doc.leadEmail ?? '',
+    event: 'lead.qualified',
+    target: doc.target ?? '',
+    status: doc.status ?? 'failed',
+    attempts: doc.attempts ?? 0,
+    lastHttpStatus: doc.lastHttpStatus ?? null,
+    lastError: doc.lastError ?? null,
+    durationMs: doc.durationMs ?? 0,
+    createdAt: toIsoString(doc.createdAt),
   };
 }
 
 /**
  * Sends a POST JSON webhook when a lead becomes "qualified", with exponential backoff retries
  * for timeouts, network failures, 408, 429, and 5xx responses.
- * Always writes a delivery record to `webhook_deliveries` so non-developers can see failures in /admin.
+ * Always writes a delivery record to Firestore `webhook_deliveries` so operators can spot failures in /admin.
  */
 export async function sendQualifiedWebhook(
-  db: Db,
+  db: Firestore,
   lead: LeadDTO,
   options: WebhookOptions = {}
 ): Promise<WebhookDeliveryDTO> {
@@ -84,10 +88,10 @@ export async function sendQualifiedWebhook(
 
   const deliveryId = crypto.randomUUID();
   const startedAt = Date.now();
-  const collection = db.collection<Omit<WebhookDeliveryDocument, '_id'>>('webhook_deliveries');
+  const collection = db.collection('webhook_deliveries');
 
   if (!rawUrl) {
-    const entry: Omit<WebhookDeliveryDocument, '_id'> = {
+    const entry: WebhookDeliveryDocument = {
       deliveryId,
       leadId: lead.id,
       leadName: lead.name,
@@ -99,17 +103,17 @@ export async function sendQualifiedWebhook(
       lastHttpStatus: null,
       lastError: 'QUALIFIED_WEBHOOK_URL environment variable is empty.',
       durationMs: 0,
-      createdAt: new Date(),
+      createdAt: Timestamp.now(),
     };
-    const res = await collection.insertOne(entry);
-    return mapWebhookDeliveryDto({ _id: res.insertedId, ...entry });
+    const ref = await collection.add(entry);
+    return mapWebhookDeliveryDoc(ref.id, entry);
   }
 
   let parsedUrl: URL;
   try {
     parsedUrl = parseWebhookUrl(rawUrl);
   } catch (err) {
-    const entry: Omit<WebhookDeliveryDocument, '_id'> = {
+    const entry: WebhookDeliveryDocument = {
       deliveryId,
       leadId: lead.id,
       leadName: lead.name,
@@ -121,10 +125,10 @@ export async function sendQualifiedWebhook(
       lastHttpStatus: null,
       lastError: err instanceof Error ? err.message : 'Invalid webhook URL.',
       durationMs: Date.now() - startedAt,
-      createdAt: new Date(),
+      createdAt: Timestamp.now(),
     };
-    const res = await collection.insertOne(entry);
-    return mapWebhookDeliveryDto({ _id: res.insertedId, ...entry });
+    const ref = await collection.add(entry);
+    return mapWebhookDeliveryDoc(ref.id, entry);
   }
 
   const payload = {
@@ -181,7 +185,6 @@ export async function sendQualifiedWebhook(
 
       lastError = `Webhook responded with HTTP ${response.status}.`;
       if (!isRetryableStatus(response.status)) {
-        // Permanent 4xx errors (other than 408/429) will not succeed on retry.
         break;
       }
     } catch (err) {
@@ -190,13 +193,12 @@ export async function sendQualifiedWebhook(
     }
 
     if (attempt < maxAttempts) {
-      // Exponential backoff: e.g. 400ms, 1200ms
       const delay = baseDelayMs * Math.pow(3, attempt - 1);
       await sleep(delay);
     }
   }
 
-  const entry: Omit<WebhookDeliveryDocument, '_id'> = {
+  const entry: WebhookDeliveryDocument = {
     deliveryId,
     leadId: lead.id,
     leadName: lead.name,
@@ -208,9 +210,9 @@ export async function sendQualifiedWebhook(
     lastHttpStatus,
     lastError,
     durationMs: Date.now() - startedAt,
-    createdAt: new Date(),
+    createdAt: Timestamp.now(),
   };
 
-  const res = await collection.insertOne(entry);
-  return mapWebhookDeliveryDto({ _id: res.insertedId, ...entry });
+  const ref = await collection.add(entry);
+  return mapWebhookDeliveryDoc(ref.id, entry);
 }

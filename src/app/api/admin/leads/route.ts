@@ -1,13 +1,9 @@
 import { NextResponse } from 'next/server';
 import { getAdminSession } from '@/lib/auth';
-import { getDb } from '@/lib/db';
-import { buildLeadFilter, getStatusCounts, mapLeadToDto } from '@/lib/leads';
-import type {
-  CronRunDocument,
-  LeadDocument,
-  WebhookDeliveryDocument,
-} from '@/lib/types';
-import { mapWebhookDeliveryDto } from '@/lib/webhook';
+import { getDb, toIsoString } from '@/lib/db';
+import { getStatusCounts, queryLeads } from '@/lib/leads';
+import type { CronRunDocument, WebhookDeliveryDocument } from '@/lib/types';
+import { mapWebhookDeliveryDoc } from '@/lib/webhook';
 
 export const runtime = 'nodejs';
 
@@ -27,42 +23,35 @@ export async function GET(req: Request) {
     : 100;
 
   try {
-    const db = await getDb();
-    const filter = buildLeadFilter({ q, budget, status });
+    const db = getDb();
 
-    const [docs, counts, webhookDocs, failedWebhookCount, lastCronDoc] = await Promise.all([
-      db
-        .collection<LeadDocument>('leads')
-        .find(filter)
-        .sort({ createdAt: -1 })
-        .limit(limit)
-        .toArray(),
+    const [leads, counts, webhookSnap, failedWebhookSnap, lastCronSnap] = await Promise.all([
+      queryLeads(db, { q, budget, status, limit }),
       getStatusCounts(db),
-      db
-        .collection<WebhookDeliveryDocument>('webhook_deliveries')
-        .find({})
-        .sort({ createdAt: -1 })
-        .limit(15)
-        .toArray(),
-      db.collection('webhook_deliveries').countDocuments({ status: 'failed' }),
-      db.collection<CronRunDocument>('cron_runs').findOne({}, { sort: { ranAt: -1 } }),
+      db.collection('webhook_deliveries').orderBy('createdAt', 'desc').limit(15).get(),
+      db.collection('webhook_deliveries').where('status', '==', 'failed').count().get(),
+      db.collection('cron_runs').orderBy('ranAt', 'desc').limit(1).get(),
     ]);
+
+    const lastCronDoc = lastCronSnap.docs[0]?.data() as Partial<CronRunDocument> | undefined;
 
     return NextResponse.json(
       {
         ok: true,
-        leads: docs.map(mapLeadToDto),
+        leads,
         counts,
         ops: {
           webhookConfigured: Boolean(process.env.QUALIFIED_WEBHOOK_URL?.trim()),
-          failedWebhookCount,
-          recentWebhooks: webhookDocs.map(mapWebhookDeliveryDto),
+          failedWebhookCount: failedWebhookSnap.data().count,
+          recentWebhooks: webhookSnap.docs.map((doc) =>
+            mapWebhookDeliveryDoc(doc.id, doc.data() as Partial<WebhookDeliveryDocument>)
+          ),
           lastCronRun: lastCronDoc
             ? {
-                targetDate: lastCronDoc.targetDate,
-                totalLeads: lastCronDoc.totalLeads,
-                failedWebhooks: lastCronDoc.failedWebhooks,
-                ranAt: lastCronDoc.ranAt.toISOString(),
+                targetDate: lastCronDoc.targetDate ?? '',
+                totalLeads: lastCronDoc.totalLeads ?? 0,
+                failedWebhooks: lastCronDoc.failedWebhooks ?? 0,
+                ranAt: toIsoString(lastCronDoc.ranAt),
               }
             : null,
         },

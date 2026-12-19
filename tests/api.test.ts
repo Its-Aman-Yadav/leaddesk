@@ -1,13 +1,47 @@
 import crypto from 'node:crypto';
-import { MongoMemoryServer } from 'mongodb-memory-server';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeFirestore, makeIncrement } from './helpers/fake-firestore';
 
+const fakeDb = new FakeFirestore();
 const mockVerifyIdToken = vi.fn();
 const mockCreateSessionCookie = vi.fn();
 const mockVerifySessionCookie = vi.fn();
 
+vi.mock('firebase-admin/firestore', () => {
+  class FakeTimestamp {
+    private readonly ms: number;
+    constructor(ms: number) {
+      this.ms = ms;
+    }
+    toMillis() {
+      return this.ms;
+    }
+    toDate() {
+      return new Date(this.ms);
+    }
+    static now() {
+      return new FakeTimestamp(Date.now());
+    }
+    static fromDate(date: Date) {
+      return new FakeTimestamp(date.getTime());
+    }
+    static fromMillis(ms: number) {
+      return new FakeTimestamp(ms);
+    }
+  }
+
+  return {
+    Timestamp: FakeTimestamp,
+    FieldValue: {
+      increment: (n: number) => makeIncrement(n),
+    },
+    getFirestore: () => fakeDb,
+  };
+});
+
 vi.mock('@/lib/firebase-admin', () => ({
   isFirebaseAdminConfigured: () => true,
+  getFirebaseAdminApp: () => ({}),
   getAllowedAdminEmails: () => ['admin@cybersync-test.in'],
   isAdminEmailAllowed: (email: string | undefined | null) =>
     Boolean(email && email.trim().toLowerCase() === 'admin@cybersync-test.in'),
@@ -19,17 +53,35 @@ vi.mock('@/lib/firebase-admin', () => ({
   }),
 }));
 
+vi.mock('@/lib/db', () => ({
+  getDb: () => fakeDb,
+  toIsoString: (value: unknown) => {
+    if (value && typeof value === 'object' && 'toDate' in value && typeof (value as { toDate: () => Date }).toDate === 'function') {
+      return (value as { toDate: () => Date }).toDate().toISOString();
+    }
+    if (value instanceof Date) return value.toISOString();
+    if (typeof value === 'string') return value;
+    return new Date(0).toISOString();
+  },
+  toDate: (value: unknown) => {
+    if (value && typeof value === 'object' && 'toDate' in value && typeof (value as { toDate: () => Date }).toDate === 'function') {
+      return (value as { toDate: () => Date }).toDate();
+    }
+    if (value instanceof Date) return value;
+    if (typeof value === 'string' || typeof value === 'number') return new Date(value);
+    return new Date(0);
+  },
+}));
+
 import { GET as getLeads } from '@/app/api/admin/leads/route';
 import { PATCH as patchLead } from '@/app/api/admin/leads/[id]/route';
 import { GET as exportLeadsCsv } from '@/app/api/admin/leads/export/route';
 import { POST as createSession } from '@/app/api/auth/session/route';
 import { GET as dailyCron } from '@/app/api/cron/daily/route';
 import { POST as submitLead } from '@/app/api/leads/route';
-import { closeDb, getDb } from '@/lib/db';
 import { sendQualifiedWebhook } from '@/lib/webhook';
 import type { LeadDTO } from '@/lib/types';
 
-let mongod: MongoMemoryServer;
 const TEST_CRON_SECRET = 'test-cron-secret-value-456';
 const VALID_SESSION_COOKIE_VALUE = 'fb-session-cookie-verified-token';
 
@@ -83,17 +135,15 @@ async function getAdminCookie(): Promise<string> {
   return setCookie!.split(';')[0];
 }
 
-beforeAll(async () => {
-  mongod = await MongoMemoryServer.create();
-  process.env.MONGODB_URI = mongod.getUri('leaddesk_test');
-  process.env.MONGODB_DB_NAME = 'leaddesk_test';
+beforeAll(() => {
   process.env.CRON_SECRET = TEST_CRON_SECRET;
   process.env.RATE_LIMIT_SALT = 'test-rate-limit-salt-32-chars-min';
   delete process.env.QUALIFIED_WEBHOOK_URL;
   delete process.env.WEBHOOK_SECRET;
 });
 
-beforeEach(async () => {
+beforeEach(() => {
+  fakeDb.reset();
   mockVerifyIdToken.mockReset();
   mockCreateSessionCookie.mockReset();
   mockVerifySessionCookie.mockReset();
@@ -107,22 +157,9 @@ beforeEach(async () => {
     }
     throw new Error('Invalid session cookie');
   });
-
-  const db = await getDb();
-  await Promise.all([
-    db.collection('leads').deleteMany({}),
-    db.collection('rate_limits').deleteMany({}),
-    db.collection('webhook_deliveries').deleteMany({}),
-    db.collection('cron_runs').deleteMany({}),
-  ]);
 });
 
-afterAll(async () => {
-  await closeDb();
-  await mongod.stop();
-});
-
-describe('POST /api/leads — validation, spam protection, and deduplication', () => {
+describe('POST /api/leads — validation, spam protection, and deduplication (Firestore)', () => {
   it('rejects bad payloads on the server even when bypassing browser validation', async () => {
     const res = await submitLead(
       makePostRequest('/api/leads', {
@@ -142,8 +179,7 @@ describe('POST /api/leads — validation, spam protection, and deduplication', (
     expect(json.fieldErrors.budget).toBeTruthy();
     expect(json.fieldErrors.message).toBeTruthy();
 
-    const db = await getDb();
-    expect(await db.collection('leads').countDocuments()).toBe(0);
+    expect((await fakeDb.collection('leads').get()).size).toBe(0);
   });
 
   it('silently ignores submissions that fill the honeypot field', async () => {
@@ -154,9 +190,7 @@ describe('POST /api/leads — validation, spam protection, and deduplication', (
     const json = await res.json();
     expect(json.ok).toBe(true);
     expect(json.id).toBeNull();
-
-    const db = await getDb();
-    expect(await db.collection('leads').countDocuments()).toBe(0);
+    expect((await fakeDb.collection('leads').get()).size).toBe(0);
   });
 
   it('updates existing lead when same email (case-insensitive) submits within 24 hours', async () => {
@@ -183,12 +217,12 @@ describe('POST /api/leads — validation, spam protection, and deduplication', (
     expect(secondJson.duplicate).toBe(true);
     expect(secondJson.id).toBe(firstJson.id);
 
-    const db = await getDb();
-    const docs = await db.collection('leads').find({}).toArray();
-    expect(docs).toHaveLength(1);
-    expect(docs[0].submissionCount).toBe(2);
-    expect(docs[0].phone).toBe('9988776655');
-    expect(docs[0].message).toContain('Updated message');
+    const snap = await fakeDb.collection('leads').get();
+    expect(snap.size).toBe(1);
+    const doc = snap.docs[0].data()!;
+    expect(doc.submissionCount).toBe(2);
+    expect(doc.phone).toBe('9988776655');
+    expect(String(doc.message)).toContain('Updated message');
   });
 
   it('updates existing lead when same phone (different formatting) submits within 24 hours', async () => {
@@ -212,15 +246,12 @@ describe('POST /api/leads — validation, spam protection, and deduplication', (
     const secondJson = await secondRes.json();
     expect(secondJson.duplicate).toBe(true);
     expect(secondJson.id).toBe(firstJson.id);
-
-    const db = await getDb();
-    expect(await db.collection('leads').countDocuments()).toBe(1);
+    expect((await fakeDb.collection('leads').get()).size).toBe(1);
   });
 
   it('creates a new lead when the previous matching enquiry is older than 24 hours', async () => {
-    const db = await getDb();
     const twentySixHoursAgo = new Date(Date.now() - 26 * 60 * 60 * 1000);
-    await db.collection('leads').insertOne({
+    await fakeDb.collection('leads').add({
       ...validPayload(),
       status: 'contacted',
       statusHistory: [{ status: 'new', changedAt: twentySixHoursAgo }],
@@ -234,7 +265,7 @@ describe('POST /api/leads — validation, spam protection, and deduplication', (
     expect(res.status).toBe(201);
     const json = await res.json();
     expect(json.duplicate).toBe(false);
-    expect(await db.collection('leads').countDocuments()).toBe(2);
+    expect((await fakeDb.collection('leads').get()).size).toBe(2);
   });
 
   it('enforces 5 submissions per IP per hour and returns 429 with Retry-After', async () => {
@@ -290,7 +321,6 @@ describe('Firebase session auth, filtering, status history, CSV export, and Part
       (await exportLeadsCsv(new Request('http://localhost:3000/api/admin/leads/export'))).status
     ).toBe(401);
 
-    // Valid Firebase token, but NOT in ADMIN_EMAILS -> 403 Forbidden.
     mockVerifyIdToken.mockResolvedValueOnce({
       uid: 'uid-stranger',
       email: 'stranger@gmail.com',
@@ -303,7 +333,6 @@ describe('Firebase session auth, filtering, status history, CSV export, and Part
     expect(forbidden.status).toBe(403);
     expect(mockCreateSessionCookie).not.toHaveBeenCalled();
 
-    // Invalid Firebase token -> 401 Unauthorized.
     mockVerifyIdToken.mockRejectedValueOnce(new Error('Token expired'));
     const expired = await createSession(
       makePostRequest('/api/auth/session', { idToken: 'expired-firebase-id-token-payload' }, '198.51.100.3')
@@ -365,6 +394,13 @@ describe('Firebase session auth, filtering, status history, CSV export, and Part
     expect(filteredJson.leads).toHaveLength(1);
     expect(filteredJson.leads[0].email).toBe('alpha@corp.in');
 
+    const searchRes = await getLeads(
+      new Request('http://localhost:3000/api/admin/leads?q=riya', { headers: { cookie } })
+    );
+    const searchJson = await searchRes.json();
+    expect(searchJson.leads).toHaveLength(1);
+    expect(searchJson.leads[0].email).toBe('riya@studio.in');
+
     const csvRes = await exportLeadsCsv(
       new Request(
         `http://localhost:3000/api/admin/leads/export?budget=${encodeURIComponent('Above ₹5,00,000')}`,
@@ -378,9 +414,8 @@ describe('Firebase session auth, filtering, status history, CSV export, and Part
   });
 
   it('sends signed webhook with retries when marking a lead qualified', async () => {
-    const db = await getDb();
     const lead: LeadDTO = {
-      id: '507f1f77bcf86cd799439011',
+      id: 'lead-qualified-1',
       name: 'Karan Mehta',
       email: 'karan@mehta.in',
       phone: '9876500000',
@@ -408,7 +443,7 @@ describe('Firebase session auth, filtering, status history, CSV export, and Part
         return new Response('ok', { status: 200 });
       });
 
-    const delivery = await sendQualifiedWebhook(db, lead, {
+    const delivery = await sendQualifiedWebhook(fakeDb as unknown as Parameters<typeof sendQualifiedWebhook>[0], lead, {
       webhookUrl: 'https://hooks.example.com/qualified?token=secret-should-not-log',
       webhookSecret: secret,
       baseDelayMs: 5,
@@ -429,36 +464,33 @@ describe('Firebase session auth, filtering, status history, CSV export, and Part
     const unauthorized = await dailyCron(new Request('http://localhost:3000/api/cron/daily'));
     expect(unauthorized.status).toBe(401);
 
-    const db = await getDb();
-    await db.collection('leads').insertMany([
-      {
-        ...validPayload({ email: 'a@x.in', phone: '9000000001', budget: 'Under ₹50,000' }),
-        status: 'new',
-        statusHistory: [],
-        submissionCount: 1,
-        createdAt: new Date('2026-12-18T05:00:00.000Z'),
-        updatedAt: new Date('2026-12-18T05:00:00.000Z'),
-        lastIpHash: 't1',
-      },
-      {
-        ...validPayload({ email: 'b@x.in', phone: '9000000002', budget: 'Above ₹5,00,000' }),
-        status: 'qualified',
-        statusHistory: [],
-        submissionCount: 1,
-        createdAt: new Date('2026-12-18T18:29:00.000Z'),
-        updatedAt: new Date('2026-12-18T18:29:00.000Z'),
-        lastIpHash: 't2',
-      },
-      {
-        ...validPayload({ email: 'c@x.in', phone: '9000000003', budget: 'Above ₹5,00,000' }),
-        status: 'lost',
-        statusHistory: [],
-        submissionCount: 1,
-        createdAt: new Date('2026-12-18T18:31:00.000Z'),
-        updatedAt: new Date('2026-12-18T18:31:00.000Z'),
-        lastIpHash: 't3',
-      },
-    ]);
+    await fakeDb.collection('leads').add({
+      ...validPayload({ email: 'a@x.in', phone: '9000000001', budget: 'Under ₹50,000' }),
+      status: 'new',
+      statusHistory: [],
+      submissionCount: 1,
+      createdAt: new Date('2026-12-18T05:00:00.000Z'),
+      updatedAt: new Date('2026-12-18T05:00:00.000Z'),
+      lastIpHash: 't1',
+    });
+    await fakeDb.collection('leads').add({
+      ...validPayload({ email: 'b@x.in', phone: '9000000002', budget: 'Above ₹5,00,000' }),
+      status: 'qualified',
+      statusHistory: [],
+      submissionCount: 1,
+      createdAt: new Date('2026-12-18T18:29:00.000Z'),
+      updatedAt: new Date('2026-12-18T18:29:00.000Z'),
+      lastIpHash: 't2',
+    });
+    await fakeDb.collection('leads').add({
+      ...validPayload({ email: 'c@x.in', phone: '9000000003', budget: 'Above ₹5,00,000' }),
+      status: 'lost',
+      statusHistory: [],
+      submissionCount: 1,
+      createdAt: new Date('2026-12-18T18:31:00.000Z'),
+      updatedAt: new Date('2026-12-18T18:31:00.000Z'),
+      lastIpHash: 't3',
+    });
 
     const res = await dailyCron(
       new Request('http://localhost:3000/api/cron/daily?date=2026-12-18', {
@@ -474,7 +506,6 @@ describe('Firebase session auth, filtering, status history, CSV export, and Part
     expect(json.byBudget['Under ₹50,000']).toBe(1);
     expect(json.byBudget['Above ₹5,00,000']).toBe(1);
     expect(json.byBudget['Not sure yet']).toBe(0);
-
-    expect(await db.collection('cron_runs').countDocuments()).toBe(1);
+    expect((await fakeDb.collection('cron_runs').get()).size).toBe(1);
   });
 });

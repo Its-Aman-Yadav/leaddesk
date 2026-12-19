@@ -1,13 +1,13 @@
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { NextResponse } from 'next/server';
 import {
   DUPLICATE_WINDOW_MS,
   LEAD_RATE_LIMIT_MAX,
   LEAD_RATE_LIMIT_WINDOW_MS,
 } from '@/lib/constants';
-import { getDb } from '@/lib/db';
+import { getDb, toDate } from '@/lib/db';
 import { readJsonBody } from '@/lib/http';
 import { consumeRateLimit, getClientIp, hashClientIp } from '@/lib/rate-limit';
-import type { LeadDocument } from '@/lib/types';
 import { leadInputSchema, toFieldErrors } from '@/lib/validation';
 
 export const runtime = 'nodejs';
@@ -41,9 +41,9 @@ async function parseLeadSubmission(req: Request): Promise<
 export async function POST(req: Request) {
   let db;
   try {
-    db = await getDb();
+    db = getDb();
   } catch (err) {
-    console.error('[POST /api/leads] Database connection error:', err);
+    console.error('[POST /api/leads] Firestore initialization error:', err);
     return NextResponse.json(
       { ok: false, error: 'Service is temporarily unavailable. Please try again soon.' },
       { status: 503 }
@@ -51,13 +51,22 @@ export async function POST(req: Request) {
   }
 
   const ipHash = hashClientIp(getClientIp(req));
-  const rateLimit = await consumeRateLimit(
-    db,
-    'lead_submit',
-    ipHash,
-    LEAD_RATE_LIMIT_MAX,
-    LEAD_RATE_LIMIT_WINDOW_MS
-  );
+  let rateLimit;
+  try {
+    rateLimit = await consumeRateLimit(
+      db,
+      'lead_submit',
+      ipHash,
+      LEAD_RATE_LIMIT_MAX,
+      LEAD_RATE_LIMIT_WINDOW_MS
+    );
+  } catch (err) {
+    console.error('[POST /api/leads] Rate limit transaction failed:', err);
+    return NextResponse.json(
+      { ok: false, error: 'Service is temporarily unavailable. Please try again soon.' },
+      { status: 503 }
+    );
+  }
 
   const rateHeaders = {
     'X-RateLimit-Limit': String(rateLimit.limit),
@@ -119,36 +128,45 @@ export async function POST(req: Request) {
 
   const data = validated.data;
   const now = new Date();
-  const cutoff = new Date(now.getTime() - DUPLICATE_WINDOW_MS);
-  const leads = db.collection<LeadDocument>('leads');
+  const nowTs = Timestamp.fromDate(now);
+  const cutoffTs = Timestamp.fromMillis(now.getTime() - DUPLICATE_WINDOW_MS);
+  const leads = db.collection('leads');
 
   try {
-    // Duplicate rule: same normalized email OR phone within 24 hours updates existing lead.
-    const existing = await leads.findOne(
-      {
-        $or: [{ email: data.email }, { phone: data.phone }],
-        updatedAt: { $gte: cutoff },
-      },
-      { sort: { updatedAt: -1 } }
+    // Firestore has no native cross-field OR with range+orderBy, so query email and phone in parallel.
+    const [emailMatchSnap, phoneMatchSnap] = await Promise.all([
+      leads
+        .where('email', '==', data.email)
+        .where('updatedAt', '>=', cutoffTs)
+        .orderBy('updatedAt', 'desc')
+        .limit(1)
+        .get(),
+      leads
+        .where('phone', '==', data.phone)
+        .where('updatedAt', '>=', cutoffTs)
+        .orderBy('updatedAt', 'desc')
+        .limit(1)
+        .get(),
+    ]);
+
+    const candidates = [emailMatchSnap.docs[0], phoneMatchSnap.docs[0]].filter(Boolean);
+    candidates.sort(
+      (a, b) => toDate(b.data().updatedAt).getTime() - toDate(a.data().updatedAt).getTime()
     );
+    const existing = candidates[0];
 
     if (existing) {
-      await leads.updateOne(
-        { _id: existing._id },
-        {
-          $set: {
-            name: data.name,
-            email: data.email,
-            phone: data.phone,
-            company: data.company,
-            budget: data.budget,
-            message: data.message,
-            updatedAt: now,
-            lastIpHash: ipHash,
-          },
-          $inc: { submissionCount: 1 },
-        }
-      );
+      await existing.ref.update({
+        name: data.name,
+        email: data.email,
+        phone: data.phone,
+        company: data.company,
+        budget: data.budget,
+        message: data.message,
+        updatedAt: nowTs,
+        lastIpHash: ipHash,
+        submissionCount: FieldValue.increment(1),
+      });
 
       if (parsedBody.isHtmlForm) {
         return NextResponse.redirect(new URL('/?submitted=updated', req.url), 303);
@@ -157,7 +175,7 @@ export async function POST(req: Request) {
       return NextResponse.json(
         {
           ok: true,
-          id: existing._id.toString(),
+          id: existing.id,
           duplicate: true,
           message:
             'We updated your recent enquiry so nothing gets lost. Our team will get back to you shortly.',
@@ -166,7 +184,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const insertResult = await leads.insertOne({
+    const docRef = await leads.add({
       name: data.name,
       email: data.email,
       phone: data.phone,
@@ -174,12 +192,12 @@ export async function POST(req: Request) {
       budget: data.budget,
       message: data.message,
       status: 'new',
-      statusHistory: [{ status: 'new', changedAt: now }],
+      statusHistory: [{ status: 'new', changedAt: nowTs }],
       submissionCount: 1,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: nowTs,
+      updatedAt: nowTs,
       lastIpHash: ipHash,
-    } as LeadDocument);
+    });
 
     if (parsedBody.isHtmlForm) {
       return NextResponse.redirect(new URL('/?submitted=new', req.url), 303);
@@ -188,7 +206,7 @@ export async function POST(req: Request) {
     return NextResponse.json(
       {
         ok: true,
-        id: insertResult.insertedId.toString(),
+        id: docRef.id,
         duplicate: false,
         message:
           'Thank you! Your enquiry has been received. Our team will reply within one business day.',

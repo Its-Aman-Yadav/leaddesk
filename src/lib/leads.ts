@@ -1,45 +1,38 @@
-import type { Db, Filter } from 'mongodb';
+import { Timestamp, type Firestore, type Query } from 'firebase-admin/firestore';
 import {
   BUDGET_OPTIONS,
+  CSV_EXPORT_MAX_ROWS,
   LEAD_STATUSES,
   type BudgetOption,
   type LeadStatus,
 } from './constants';
 import { getIstDayBounds } from './dates';
+import { toIsoString } from './db';
 import type {
   DailySummaryResponse,
   LeadDocument,
   LeadDTO,
 } from './types';
-import { escapeRegex, normalizeIndianPhone, sanitizeCsvCell } from './validation';
+import { normalizeIndianPhone, sanitizeCsvCell } from './validation';
 
-export function mapLeadToDto(doc: LeadDocument): LeadDTO {
+export function mapLeadDoc(id: string, doc: Partial<LeadDocument>): LeadDTO {
   return {
-    id: doc._id.toString(),
-    name: doc.name,
-    email: doc.email,
-    phone: doc.phone,
+    id,
+    name: doc.name ?? '',
+    email: doc.email ?? '',
+    phone: doc.phone ?? '',
     company: doc.company ?? '',
-    budget: doc.budget,
-    message: doc.message,
-    status: doc.status,
+    budget: doc.budget as BudgetOption,
+    message: doc.message ?? '',
+    status: (doc.status ?? 'new') as LeadStatus,
     statusHistory: (doc.statusHistory ?? []).map((entry) => ({
       status: entry.status,
-      changedAt:
-        entry.changedAt instanceof Date
-          ? entry.changedAt.toISOString()
-          : String(entry.changedAt),
+      changedAt: toIsoString(entry.changedAt),
       ...(entry.note ? { note: entry.note } : {}),
     })),
     submissionCount: doc.submissionCount ?? 1,
-    createdAt:
-      doc.createdAt instanceof Date
-        ? doc.createdAt.toISOString()
-        : String(doc.createdAt),
-    updatedAt:
-      doc.updatedAt instanceof Date
-        ? doc.updatedAt.toISOString()
-        : String(doc.updatedAt),
+    createdAt: toIsoString(doc.createdAt),
+    updatedAt: toIsoString(doc.updatedAt),
   };
 }
 
@@ -47,51 +40,72 @@ export interface LeadFilterParams {
   q?: string | null;
   budget?: string | null;
   status?: string | null;
+  limit?: number;
+}
+
+function matchesSearchQuery(lead: LeadDTO, rawQuery: string): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  if (lead.name.toLowerCase().includes(q)) return true;
+  if (lead.email.toLowerCase().includes(q)) return true;
+  if (lead.phone.toLowerCase().includes(q)) return true;
+
+  const digits = normalizeIndianPhone(rawQuery);
+  if (digits && /^\d+$/.test(digits) && lead.phone.includes(digits)) {
+    return true;
+  }
+  return false;
 }
 
 /**
- * Builds a safe MongoDB filter query for admin search and dropdown filters.
- * Escapes all regex characters so user input cannot execute regex injection or ReDoS.
+ * Queries Firestore `leads` sorted newest first.
+ * Budget and status filters execute in Firestore; case-insensitive substring search across
+ * name/email/phone runs safely in Node because Firestore does not support native infix/OR search.
  */
-export function buildLeadFilter(params: LeadFilterParams): Filter<LeadDocument> {
-  const filter: Filter<LeadDocument> = {};
-  const q = params.q?.trim();
-  if (q) {
-    const safePattern = new RegExp(escapeRegex(q), 'i');
-    const normalizedDigits = normalizeIndianPhone(q);
-    const orClauses: Filter<LeadDocument>[] = [
-      { name: safePattern },
-      { email: safePattern },
-      { phone: safePattern },
-    ];
-    if (normalizedDigits && normalizedDigits !== q && /^\d+$/.test(normalizedDigits)) {
-      orClauses.push({ phone: new RegExp(escapeRegex(normalizedDigits)) });
-    }
-    filter.$or = orClauses;
-  }
+export async function queryLeads(
+  db: Firestore,
+  params: LeadFilterParams
+): Promise<LeadDTO[]> {
+  const limit = params.limit ?? 100;
+  let ref: Query = db.collection('leads');
 
   const budget = params.budget?.trim();
   if (budget && (BUDGET_OPTIONS as readonly string[]).includes(budget)) {
-    filter.budget = budget as BudgetOption;
+    ref = ref.where('budget', '==', budget);
   }
 
   const status = params.status?.trim();
   if (status && (LEAD_STATUSES as readonly string[]).includes(status)) {
-    filter.status = status as LeadStatus;
+    ref = ref.where('status', '==', status);
   }
 
-  return filter;
+  ref = ref.orderBy('createdAt', 'desc');
+
+  const q = params.q?.trim() ?? '';
+  const fetchLimit = q ? Math.min(CSV_EXPORT_MAX_ROWS, Math.max(limit * 5, 1000)) : limit;
+  const snapshot = await ref.limit(fetchLimit).get();
+
+  const mapped = snapshot.docs.map((doc) =>
+    mapLeadDoc(doc.id, doc.data() as Partial<LeadDocument>)
+  );
+
+  if (!q) return mapped;
+  return mapped.filter((lead) => matchesSearchQuery(lead, q)).slice(0, limit);
 }
 
+/**
+ * Computes per-status lead totals using Firestore server-side count() aggregations.
+ */
 export async function getStatusCounts(
-  db: Db
+  db: Firestore
 ): Promise<{ total: number } & Record<LeadStatus, number>> {
-  const rows = await db
-    .collection<LeadDocument>('leads')
-    .aggregate<{ _id: LeadStatus; count: number }>([
-      { $group: { _id: '$status', count: { $sum: 1 } } },
-    ])
-    .toArray();
+  const collection = db.collection('leads');
+  const results = await Promise.all(
+    LEAD_STATUSES.map(async (st) => {
+      const snap = await collection.where('status', '==', st).count().get();
+      return [st, snap.data().count] as const;
+    })
+  );
 
   const counts: { total: number } & Record<LeadStatus, number> = {
     total: 0,
@@ -101,11 +115,9 @@ export async function getStatusCounts(
     lost: 0,
   };
 
-  for (const row of rows) {
-    if ((LEAD_STATUSES as readonly string[]).includes(row._id)) {
-      counts[row._id] = row.count;
-      counts.total += row.count;
-    }
+  for (const [st, count] of results) {
+    counts[st] = count;
+    counts.total += count;
   }
   return counts;
 }
@@ -155,32 +167,31 @@ export function leadsToCsv(leads: LeadDTO[]): string {
 }
 
 /**
- * Aggregates lead counts by status and budget for a single IST calendar date.
+ * Counts leads created during a single IST calendar date grouped by status and budget.
  * Used by GET /api/cron/daily.
  */
 export async function buildDailySummary(
-  db: Db,
+  db: Firestore,
   dateStr: string
 ): Promise<DailySummaryResponse> {
   const { start, end } = getIstDayBounds(dateStr);
+  const startTs = Timestamp.fromDate(start);
+  const endTs = Timestamp.fromDate(end);
 
-  const [facetResult] = await db
-    .collection<LeadDocument>('leads')
-    .aggregate<{
-      total: Array<{ count: number }>;
-      byStatus: Array<{ _id: LeadStatus; count: number }>;
-      byBudget: Array<{ _id: BudgetOption; count: number }>;
-    }>([
-      { $match: { createdAt: { $gte: start, $lt: end } } },
-      {
-        $facet: {
-          total: [{ $count: 'count' }],
-          byStatus: [{ $group: { _id: '$status', count: { $sum: 1 } } }],
-          byBudget: [{ $group: { _id: '$budget', count: { $sum: 1 } } }],
-        },
-      },
-    ])
-    .toArray();
+  const [leadsSnap, failedSnap] = await Promise.all([
+    db
+      .collection('leads')
+      .where('createdAt', '>=', startTs)
+      .where('createdAt', '<', endTs)
+      .get(),
+    db
+      .collection('webhook_deliveries')
+      .where('status', '==', 'failed')
+      .where('createdAt', '>=', startTs)
+      .where('createdAt', '<', endTs)
+      .count()
+      .get(),
+  ]);
 
   const byStatus: Record<LeadStatus, number> = {
     new: 0,
@@ -188,35 +199,29 @@ export async function buildDailySummary(
     qualified: 0,
     lost: 0,
   };
-  for (const row of facetResult?.byStatus ?? []) {
-    if ((LEAD_STATUSES as readonly string[]).includes(row._id)) {
-      byStatus[row._id] = row.count;
-    }
-  }
-
   const byBudget = Object.fromEntries(
     BUDGET_OPTIONS.map((tier) => [tier, 0])
   ) as Record<BudgetOption, number>;
-  for (const row of facetResult?.byBudget ?? []) {
-    if ((BUDGET_OPTIONS as readonly string[]).includes(row._id)) {
-      byBudget[row._id] = row.count;
+
+  for (const doc of leadsSnap.docs) {
+    const data = doc.data() as Partial<LeadDocument>;
+    if (data.status && (LEAD_STATUSES as readonly string[]).includes(data.status)) {
+      byStatus[data.status] += 1;
+    }
+    if (data.budget && (BUDGET_OPTIONS as readonly string[]).includes(data.budget)) {
+      byBudget[data.budget] += 1;
     }
   }
-
-  const failedWebhooks = await db.collection('webhook_deliveries').countDocuments({
-    status: 'failed',
-    createdAt: { $gte: start, $lt: end },
-  });
 
   return {
     date: dateStr,
     timezone: 'Asia/Kolkata',
     rangeStartUtc: start.toISOString(),
     rangeEndUtc: end.toISOString(),
-    total: facetResult?.total?.[0]?.count ?? 0,
+    total: leadsSnap.docs.length,
     byStatus,
     byBudget,
-    failedWebhooks,
+    failedWebhooks: failedSnap.data().count,
     generatedAt: new Date().toISOString(),
   };
 }

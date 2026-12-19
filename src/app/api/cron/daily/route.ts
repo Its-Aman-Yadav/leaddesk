@@ -1,9 +1,9 @@
+import { Timestamp } from 'firebase-admin/firestore';
 import { NextResponse } from 'next/server';
 import { verifyCronSecret } from '@/lib/auth';
 import { getYesterdayIstDateString } from '@/lib/dates';
 import { getDb } from '@/lib/db';
 import { buildDailySummary } from '@/lib/leads';
-import type { CronRunDocument } from '@/lib/types';
 import { isValidDateString } from '@/lib/validation';
 
 export const runtime = 'nodejs';
@@ -26,15 +26,15 @@ export async function GET(req: Request) {
   }
 
   try {
-    const db = await getDb();
+    const db = getDb();
     const summary = await buildDailySummary(db, targetDate);
 
-    await db.collection<Omit<CronRunDocument, '_id'>>('cron_runs').insertOne({
+    await db.collection('cron_runs').add({
       job: 'daily-summary',
       targetDate: summary.date,
       totalLeads: summary.total,
       failedWebhooks: summary.failedWebhooks,
-      ranAt: new Date(),
+      ranAt: Timestamp.now(),
     });
 
     return NextResponse.json(

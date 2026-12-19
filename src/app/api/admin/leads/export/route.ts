@@ -3,8 +3,7 @@ import { getAdminSession } from '@/lib/auth';
 import { CSV_EXPORT_MAX_ROWS } from '@/lib/constants';
 import { getIstDateString } from '@/lib/dates';
 import { getDb } from '@/lib/db';
-import { buildLeadFilter, leadsToCsv, mapLeadToDto } from '@/lib/leads';
-import type { LeadDocument } from '@/lib/types';
+import { leadsToCsv, queryLeads } from '@/lib/leads';
 
 export const runtime = 'nodejs';
 
@@ -20,17 +19,15 @@ export async function GET(req: Request) {
   const status = searchParams.get('status');
 
   try {
-    const db = await getDb();
-    const filter = buildLeadFilter({ q, budget, status });
+    const db = getDb();
+    const leads = await queryLeads(db, {
+      q,
+      budget,
+      status,
+      limit: CSV_EXPORT_MAX_ROWS,
+    });
 
-    const docs = await db
-      .collection<LeadDocument>('leads')
-      .find(filter)
-      .sort({ createdAt: -1 })
-      .limit(CSV_EXPORT_MAX_ROWS)
-      .toArray();
-
-    const csv = leadsToCsv(docs.map(mapLeadToDto));
+    const csv = leadsToCsv(leads);
     const filename = `leaddesk-leads-${getIstDateString()}.csv`;
 
     return new NextResponse(csv, {
